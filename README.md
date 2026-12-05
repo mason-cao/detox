@@ -91,14 +91,14 @@ This adds the Detox lantern (🔆) to your menu bar with **Pause tracking**, **O
 
 You can also pair the local agent to a hosted FastAPI service so any browser signed into your Supabase account sees the same data. The Mac still does all collection — the cloud is the storage + dashboard layer for **your** devices, not a multi-user product.
 
-After pairing, every browser window signed into your account at `https://<your-railway-app>.up.railway.app` shows the live Isle, mirroring whatever your Mac is tracking. You still get Focus Mode and `pkill`-based enforcement on the Mac; the cloud is read-mostly (rule edits flow cloud → agent within 30 s via the rules puller).
+After pairing, every browser window signed into your account at `https://<your-railway-app>.up.railway.app` shows the live Isle, mirroring whatever your Mac is tracking. You still get Focus Mode and on-device enforcement on the Mac. While paired, blocks, category blocks and goals are edited in the cloud dashboard (the Mac's local Rule Board and Charter show them read-only) and reach the agent within 30 s via the rules puller. Pairing copies the Mac's existing rules into the account without overwriting any the account already has. Revoke a lost Mac with `DELETE /v1/devices/{id}`.
 
 To stand up your own cloud instance, see [`infra/railway/README.md`](infra/railway/README.md) and [`infra/phase-4-smoke.md`](infra/phase-4-smoke.md). The short version:
 
 1. Create a Supabase project. Run the alembic migrations against its Postgres.
 2. Create a Railway project, add a Redis add-on, set the Supabase + device-JWT env vars, `railway up`.
 3. From the deployed web app, hit `/pair.html` to mint a 6-character code.
-4. On your Mac, run `./scripts/pair-cloud.sh` and paste the code. The agent stores a long-lived JWT in the macOS Keychain and starts pushing to `/v1/ingest` every 5 min.
+4. On your Mac, run `./scripts/pair-cloud.sh` and paste the code. The agent stores a long-lived device JWT in the macOS Keychain, imports its local rules, pulls the account's rules, and starts pushing to `/v1/ingest` every 5 min (history included on first sync).
 
 The agent's pairing CLI tells you the pair page URL based on the `DETOX_CLOUD_API_BASE` env var. The launcher script defaults to the bundled URL — edit it for your own deployment.
 
@@ -163,7 +163,7 @@ USER'S MAC                              RAILWAY                 SUPABASE
                                  └─────────────────┘
 ```
 
-- **Agent → cloud:** `agent.sync.SyncPusher` flushes `sync_queue` to `POST /v1/ingest` every 5 min. `agent.rules.RulesPuller` pulls `/v1/rules` every 30 s with `If-None-Match` (Redis-cached etag, busted on rule writes). The blocker reads from `cloud_*_mirror` SQLite tables seeded by the puller, so cloud rules become local restrictions.
+- **Agent → cloud:** `agent.sync.SyncPusher` ships rows above per-table watermarks to `POST /v1/ingest` every 5 min, in batches until caught up; a row the api rejects is isolated and skipped instead of stalling sync. `agent.rules.RulesPuller` pulls `/v1/rules` every 30 s with `If-None-Match` (Redis-cached etag, busted on rule writes). The blocker reads from `cloud_*_mirror` SQLite tables seeded by the puller, so cloud rules become local restrictions.
 - **JWT auth:** Supabase signs user JWTs (ES256). The api fetches the JWKS once per hour, caches it, and verifies locally. Device JWTs are HS256 with a server secret, issued by `POST /v1/devices/pair-claim` and stored in the macOS Keychain via `keyring`.
 - **RLS:** every Postgres query runs inside a transaction that has executed `SET LOCAL app.current_user_id = '<uuid>'`. Tenants cannot read each other's rows even with a hand-crafted query.
 - **Rate limit:** per-device 60 ingest req/min via `INCR rl:ingest:{device}:{minute}` on Redis with a 70 s expiry.
@@ -182,7 +182,7 @@ detox/
 ├── agent/                       # On-device macOS daemon
 │   ├── monitor.py               # 2s frontmost-app poll + pickups + bedtime + blocks
 │   ├── server.py                # Flask: /api/* (SQLite) + serves web/ + /config.js
-│   ├── database.py              # SQLite schema, queries, sync_queue, rewards rollup
+│   ├── database.py              # SQLite schema, queries, sync watermarks, rewards rollup
 │   ├── blocker.py               # `pkill -x` + notification on block
 │   ├── notifier.py              # macOS Notification Center via osascript
 │   ├── cards.py                 # Pillow PNG postcard generator (1080×1920)
@@ -190,7 +190,7 @@ detox/
 │   ├── launch_agent.py          # Launch-at-Login plist install/uninstall
 │   ├── keychain.py              # macOS Keychain JWT storage (com.detox.agent)
 │   ├── cloud.py                 # requests.Session w/ retry + bearer injection
-│   ├── sync.py                  # SyncPusher: drains sync_queue → /v1/ingest
+│   ├── sync.py                  # SyncPusher: unsynced rows → /v1/ingest
 │   ├── rules.py                 # RulesPuller: /v1/rules with If-None-Match → mirror tables
 │   ├── config.py                # paths, defaults, categories, market catalog
 │   ├── cli/pair.py              # python3 -m agent.cli.pair

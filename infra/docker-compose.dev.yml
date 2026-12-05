@@ -1,11 +1,7 @@
-# Local dev stack for the future FastAPI tier (Phase 2+).
+# Local Postgres + Redis for developing and testing the hosted API (api/).
+# The agent itself only uses its local SQLite file (data/screentime.db).
 #
-# Not used by the agent today — the agent writes to a local SQLite file at
-# data/screentime.db. This compose file will host Postgres + Redis once the
-# cloud port lands, and is committed now so Phase 2 can start without infra
-# side-quests.
-#
-# Usage (Phase 2+):
+# Usage:
 #   docker compose -f infra/docker-compose.dev.yml up -d
 #   docker compose -f infra/docker-compose.dev.yml down
 

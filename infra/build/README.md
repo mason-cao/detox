@@ -107,7 +107,7 @@ KEYCHAIN_PROFILE=detox-notary ./notarize.sh dist/Detox.app
 
 ## Sparkle Public Key
 
-`Info.plist.tmpl` keeps `__SPARKLE_PUB_KEY__` as a placeholder until Task 6 wires Sparkle. The public key will live in `infra/build/sparkle.pub`; the private key stays off-repo.
+`Info.plist.tmpl` keeps `__SPARKLE_PUB_KEY__` as a placeholder until Sparkle signing is configured. The public key will live in `infra/build/sparkle.pub`; the private key stays off-repo.
 
 Generate keys with the vendored tool:
 

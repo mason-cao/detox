@@ -44,14 +44,14 @@ trap cleanup EXIT INT TERM
 
 echo ""
 echo "  ╔══════════════════════════════════╗"
-echo "  ║       🧘 Detox v1.0             ║"
+echo "  ║       🧘 Detox                  ║"
 echo "  ║    Screen Time Tracker           ║"
 echo "  ╚══════════════════════════════════╝"
 echo ""
 
 # 1. Install dependencies
 echo "[1/4] Installing dependencies..."
-pip3 install -q flask pillow 2>/dev/null || pip3 install flask pillow
+pip3 install -q -r requirements.txt 2>/dev/null || pip3 install -r requirements.txt
 echo "  ✓ Dependencies installed"
 
 # 2. Create data directories
@@ -74,9 +74,15 @@ if monitor_pid_is_running; then
 else
     python3 -m agent.monitor > data/monitor.log 2>&1 &
     MONITOR_PID=$!
-    STARTED_MONITOR=1
-    echo "$MONITOR_PID" > data/monitor.pid
-    echo "  ✓ Monitor started (PID $MONITOR_PID)"
+    sleep 1
+    if kill -0 "$MONITOR_PID" 2>/dev/null; then
+        STARTED_MONITOR=1
+        echo "$MONITOR_PID" > data/monitor.pid
+        echo "  ✓ Monitor started (PID $MONITOR_PID)"
+    else
+        # Usually the menu-bar app already owns monitoring (singleton lock).
+        echo "  ! Monitor did not start: $(tail -n 1 data/monitor.log 2>/dev/null)"
+    fi
 fi
 
 # 5. Start web server
@@ -87,9 +93,9 @@ echo "  │  Dashboard: http://localhost:5050    │"
 echo "  │  Press Ctrl+C to stop               │"
 echo "  └─────────────────────────────────────┘"
 echo ""
-echo "  NOTE: If this is your first run, grant Accessibility"
-echo "  permission to Terminal in System Settings >"
-echo "  Privacy & Security > Accessibility"
+echo "  NOTE: Tracking uses macOS lsappinfo. If the menu bar shows"
+echo "  'Needs Accessibility', grant Terminal access in System Settings >"
+echo "  Privacy & Security > Accessibility (the System Events fallback)."
 echo ""
 
 # Open browser after a brief delay
