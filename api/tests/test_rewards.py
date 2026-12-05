@@ -188,7 +188,10 @@ def test_spend_deducts_balance_and_lists_inventory(pg_client):
         inv = pg_client.get(
             "/v1/rewards/inventory", headers=_user_headers(pg_client)
         ).json()
-        assert any(item["item_key"] == "lantern_path" for item in inv)
+        assert any(
+            item["item_key"] == "lantern_path" and item["category"] == "decor"
+            for item in inv
+        )
     finally:
         _delete_user_state(pg_client.user_id)
 

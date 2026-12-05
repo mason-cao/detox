@@ -22,7 +22,7 @@ _VALID_AUTH_MODES = ("local", "supabase")
 class Settings:
     service_name: str = "Detox API"
     environment: str = "development"
-    version: str = "0.1.0"
+    version: str = "0.2.0"
     cors_origins: tuple[str, ...] = ("http://localhost:5050", "http://127.0.0.1:5050")
     dev_token: str | None = None
     dev_user_id: str | None = None

@@ -619,6 +619,7 @@ def list_inventory(session: Session, *, user_id: str) -> list[dict]:
                 "inventory_id": str(row[0]),
                 "item_key": row[1],
                 "name": meta.get("name", row[1]),
+                "category": meta.get("category"),
                 "currency": row[2],
                 "price": int(row[3]),
                 "acquired_at": row[4].isoformat() if row[4] else None,

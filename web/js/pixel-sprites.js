@@ -591,18 +591,30 @@ const Px = (() => {
 
     /* ── Market item glyphs ──────────────────────────────────────────── */
     //
-    // One crisp pixel picture per item family; `accent` recolors the A char
-    // so every item stays visually distinct within its family.
+    // One crisp pixel picture per catalog item. Every glyph carries at least
+    // one `A` cell, recolored by the per-item accent, so two items that share
+    // a picture still read as different objects.
 
     const ITEM_GLYPHS = {
+        // Decor
         lantern: [
             '...OO...',
-            '..OGGO..',
+            '..AAAA..',
             '.OGggGO.',
             '.OGggGO.',
-            '..OGGO..',
+            '.OGggGO.',
+            '..AAAA..',
             '...OO...',
-            '...OO...',
+        ],
+        lamppost: [
+            '.AAA.',
+            '.OGO.',
+            '.OgO.',
+            '.AAA.',
+            '..O..',
+            '..O..',
+            '..O..',
+            '.OOO.',
         ],
         flower: [
             '.A.A.',
@@ -617,18 +629,42 @@ const Px = (() => {
             '.AAAAAAA.',
             '..A.A.A..',
         ],
+        flag: [
+            'O.....',
+            'OAAAA.',
+            'OAAAAA',
+            'OAAAA.',
+            'O.....',
+            'O.....',
+            'OO....',
+        ],
         shell: [
             '..AAAA..',
             '.AaAaAa.',
             'AaAaAaAa',
             '.AAAAAA.',
         ],
+        mosaic: [
+            '.pApA.',
+            'pApApA',
+            'ApApAp',
+            '.ApAp.',
+        ],
         fountain: [
             '...bb...',
-            '..bbbb..',
+            '..b..b..',
             '.OBBBBO.',
             '.OBBBBO.',
-            'OOOOOOOO',
+            'AAAAAAAA',
+            '.OOOOOO.',
+        ],
+        birdbath: [
+            'AbbbbbA',
+            '.AAAAA.',
+            '...p...',
+            '...p...',
+            '...p...',
+            '.ppppp.',
         ],
         chime: [
             'OOOOOOO',
@@ -649,6 +685,43 @@ const Px = (() => {
             'OAAAAO',
             'OOOOOO',
         ],
+        cloth: [
+            'OOOOOOOO',
+            'OAaAaAaO',
+            'OaAaAaAO',
+            'OAaAaAaO',
+            'OOOOOOOO',
+        ],
+        planter: [
+            '.S.s.S.',
+            'SsSsSsS',
+            'OAAAAAO',
+            'OAAAAAO',
+            '.OOOOO.',
+        ],
+        jar: [
+            '.AAAA.',
+            'OOOOOO',
+            'OdGddO',
+            'OddGdO',
+            'OGdddO',
+            '.OOOO.',
+        ],
+        table: [
+            '..a.a..',
+            'AAAAAAA',
+            'OAAAAAO',
+            '.O...O.',
+            '.O...O.',
+        ],
+        mirror: [
+            '..AAA..',
+            '.AWWWA.',
+            'AWWbWWA',
+            'AWbWWWA',
+            '.AWWWA.',
+            '..AAA..',
+        ],
         sign: [
             'OOOOOOO',
             'OAAAAAO',
@@ -657,16 +730,39 @@ const Px = (() => {
             '..OO...',
         ],
         dial: [
-            '.GGGG.',
-            'GGgOgG',
-            'GGgOgG',
-            'GGggGG',
-            '.GGGG.',
+            '.AAAA.',
+            'AGgOgA',
+            'AGgOgA',
+            'AGggGA',
+            '.AAAA.',
         ],
+
+        // Outfits
         hat: [
+            '..GGGG..',
             '..AAAA..',
+            'GGGGGGGG',
+        ],
+        tophat: [
+            '..OOOO..',
+            '..OOOO..',
             '..AAAA..',
-            'AAAAAAAA',
+            'OOOOOOOO',
+        ],
+        cap: [
+            '..aaaa..',
+            '.aaaaaa.',
+            '.AAAAAA.',
+            'OOOOOOOO',
+        ],
+        sash: [
+            'A.....',
+            'AA....',
+            '.AA...',
+            '..AA..',
+            '...AA.',
+            '....AA',
+            '....GA',
         ],
         cloak: [
             '.AAAAA.',
@@ -675,17 +771,86 @@ const Px = (() => {
             'AAaAAAA',
             '.AAAAA.',
         ],
+        apron: [
+            '.O..O.',
+            '..OO..',
+            '.AAAA.',
+            'AAAAAA',
+            'AAaaAA',
+            'AAAAAA',
+        ],
+        cape: [
+            '..AAA..',
+            '.AAdAA.',
+            '.AAAAA.',
+            'AAAAAAA',
+            'AAAAAAA',
+            'b.b.b.b',
+        ],
+        mask: [
+            '.AAAAA.',
+            'AOOAOOA',
+            'AAAAAAA',
+            '.AAGAA.',
+            '..AAA..',
+        ],
+        scarf: [
+            'AAAAAA',
+            'AaAaAA',
+            '....AA',
+            '....Aa',
+            '....AA',
+            '....aa',
+        ],
+        glove: [
+            '.A.A.A.',
+            '.A.A.A.',
+            'AAAAAA.',
+            'AAAAAAA',
+            'AAAAAA.',
+            '.aaaa..',
+            '.aaaa..',
+        ],
+        vest: [
+            '.A..A.',
+            'AA..AA',
+            'AAaaAA',
+            'AAGaAA',
+            'AAaGAA',
+            'AAAAAA',
+        ],
+        hood: [
+            '..AAA..',
+            '.AAAAA.',
+            'AAdddAA',
+            'AAdddAA',
+            'AAAAAAA',
+        ],
         specs: [
-            'OOO.OOO',
-            'OWOOOWO',
-            'OOO.OOO',
+            'AAA.AAA',
+            'AWAAAWA',
+            'AAA.AAA',
         ],
         accessory: [
             '..GG..',
-            '.GggG.',
-            'GggggG',
-            '.GggG.',
+            '.GAAG.',
+            'GAAAAG',
+            '.GAAG.',
             '..GG..',
+        ],
+        belt: [
+            'AAAGAAA',
+            'AAAGAAA',
+            '...A.A.',
+            '..A...A',
+        ],
+        boot: [
+            '.AAA..',
+            '.AaA..',
+            '.AAA..',
+            '.AAAAA',
+            'AAAAAA',
+            'OOOOOO',
         ],
         bag: [
             '.OOOO.',
@@ -694,7 +859,35 @@ const Px = (() => {
             'OAAAAO',
             '.OOOO.',
         ],
+        pouch: [
+            '.O..O.',
+            '..OO..',
+            '.AAAA.',
+            'AAAAAA',
+            'AAaAAA',
+            '.AAAA.',
+        ],
+        watch: [
+            '...O...',
+            '..OGO..',
+            '.AAAAA.',
+            'AaaOaaA',
+            'AaaOOaA',
+            'AaaaaaA',
+            '.AAAAA.',
+        ],
+        star: [
+            '...G...',
+            '..GAG..',
+            'GGGAGGG',
+            '..GGG..',
+            '.G...G.',
+        ],
+
+        // Weather
         sunGlyph: [
+            '...A...',
+            '...A...',
             'G..G..G',
             '.GGGGG.',
             'GGgggGG',
@@ -702,9 +895,13 @@ const Px = (() => {
             'G..G..G',
         ],
         cloudGlyph: [
-            '..CCCC..',
-            '.CCCCCC.',
-            'CCCCCCCC',
+            '...OOOO...',
+            '..OCCCCO..',
+            '.OCCCCCCO.',
+            'OCCCCCCCCO',
+            '.OOOOOOOO.',
+            '..A..A..A.',
+            '.A..A..A..',
         ],
         kite: [
             '...A...',
@@ -717,9 +914,19 @@ const Px = (() => {
         bell: [
             '..GG..',
             '.GGGG.',
+            '.GGGG.',
             'GGGGGG',
-            'OOOOOO',
+            'AAAAAA',
             '..OO..',
+        ],
+        streamer: [
+            'OAA....',
+            'O.AAA..',
+            'O...AAA',
+            'OAA....',
+            'O.AAA..',
+            'O...AAA',
+            'O......',
         ],
         prism: [
             '...A...',
@@ -733,6 +940,70 @@ const Px = (() => {
             'OAAAAO',
             'OOOOOO',
         ],
+        dewbowl: [
+            '..b....',
+            '..b..b.',
+            '.....b.',
+            'AAAAAAA',
+            '.AbbbA.',
+            '..AAA..',
+        ],
+        aurora: [
+            '..G......',
+            '.AA....AA',
+            'A..A..A..',
+            '....AA...',
+            '.ss....ss',
+            's..s..s..',
+            '....ss...',
+        ],
+        whistle: [
+            '..AAAAA',
+            'OOAAAAA',
+            '..AA.AA',
+            '...AAA.',
+            'b.b.b.b',
+        ],
+        sunset: [
+            '...GGG...',
+            '..GgggG..',
+            '.GgggggG.',
+            'AAAAAAAAA',
+            '.AA.AA.AA',
+        ],
+        windsock: [
+            'OAAaaAA',
+            'OAAaaAA',
+            'O.Aaa..',
+            'O......',
+            'O......',
+            'OO.....',
+        ],
+        stormjar: [
+            '.AAAA.',
+            'OOOOOO',
+            'OddGGO',
+            'OdGGdO',
+            'OGGddO',
+            'OdGddO',
+            '.OOOO.',
+        ],
+        comet: [
+            '.......GG',
+            '.....AGgG',
+            '...AA.GG.',
+            '.AA......',
+            'A........',
+        ],
+        moon: [
+            '...A..',
+            '...A..',
+            '.WWW..',
+            'WWW...',
+            'WW....',
+            'WWW...',
+            '.WWW..',
+        ],
         vane: [
             '..O.AA',
             '..OAAA',
@@ -740,28 +1011,56 @@ const Px = (() => {
             'OOOOO.',
             '..O...',
         ],
+        sail: [
+            '..O....',
+            '..OG...',
+            '..OGG..',
+            '..OGGG.',
+            '..OGGGG',
+            'AAAAAAA',
+            '.AAAAA.',
+        ],
+
+        // Buildings
         house: [
-            '..RRRR..',
-            '.RRRRRR.',
-            'RRRRRRRR',
+            '..AAAA..',
+            '.AAAAAA.',
+            'AAAAAAAA',
             '.wwwwww.',
             '.wWwwWw.',
             '.wwddww.',
         ],
         lighthouseGlyph: [
             '.GGG.',
-            '.MMM.',
+            '.AAA.',
             '.WWW.',
-            '.MMM.',
+            '.AAA.',
             '.WWW.',
             'OOOOO',
         ],
         dome: [
+            '...O...',
             '..GGG..',
             '.GGGGG.',
             'GGGGGGG',
-            'wwwwwww',
+            'AAAAAAA',
             'wwWWWww',
+        ],
+        tiles: [
+            '..AAAA..',
+            '.AaAaAA.',
+            'AAAAAAAA',
+            'AaAaAaAa',
+            '.wwwwww.',
+            '.wWddWw.',
+        ],
+        hut: [
+            '...AA...',
+            '.KKKKKK.',
+            'KKKKKKKK',
+            '.wOOOOw.',
+            '.wOaaOw.',
+            '.wOOOOw.',
         ],
         shelf: [
             'OOOOOO',
@@ -770,6 +1069,141 @@ const Px = (() => {
             'ONAMNO',
             'OOOOOO',
         ],
+        belfry: [
+            '..AAA..',
+            '.AAAAA.',
+            '.O.G.O.',
+            '.OGGGO.',
+            '.OGGGO.',
+            'OOOOOOO',
+        ],
+        lamp: [
+            '.AAAA.',
+            'AAAAAA',
+            '.gggg.',
+            '..OO..',
+            '..OO..',
+            '.OOOO.',
+        ],
+        awning: [
+            'OOOOOOOO',
+            'AaAaAaAa',
+            'AaAaAaAa',
+            '.wwwwww.',
+            '.wOaaOw.',
+            '.wwwwww.',
+        ],
+        pillars: [
+            'AAAAAAAAA',
+            '.ppppppp.',
+            '.p.p.p.p.',
+            '.p.p.p.p.',
+            '.p.p.p.p.',
+            'ppppppppp',
+        ],
+        books: [
+            '..AAAA.',
+            '.MMMMM.',
+            '..NNNNN',
+            '.AAAAA.',
+            'MMMMMM.',
+        ],
+        storefront: [
+            'OOOOOOOO',
+            'AaAaAaAa',
+            'A.A.A.A.',
+            'wWWWWWWw',
+            'wWGGGWWw',
+            'wwwwddww',
+        ],
+        bathhouse: [
+            '.a..a...',
+            '..a..a..',
+            '..AAAA..',
+            '.AAAAAA.',
+            'AAAAAAAA',
+            '.wwwwww.',
+            '.wwddww.',
+        ],
+        greenhouse: [
+            '...O...',
+            '..OWO..',
+            '.OWOWO.',
+            'OWOWOWO',
+            'OsOsOsO',
+            'AAAAAAA',
+        ],
+        chimney: [
+            '.a......',
+            '..a.....',
+            '.AA.....',
+            '.AARRR..',
+            '.RRRRRR.',
+            'RRRRRRRR',
+            '.wwwwww.',
+            '.wwddww.',
+        ],
+        windowbox: [
+            '.wwwwww.',
+            '.wOOOOw.',
+            '.wOWWOw.',
+            '.wOOOOw.',
+            '.MsMsMs.',
+            '.AAAAAA.',
+        ],
+        clocktower: [
+            '...AA...',
+            '..AAAA..',
+            '..wwww..',
+            '..wGGw..',
+            '..wGOw..',
+            '.wwwwww.',
+            '.wwddww.',
+        ],
+        booth: [
+            'AaAaAa',
+            'AaAaAa',
+            'K....K',
+            'KwwwwK',
+            'KwWWwK',
+            'KKKKKK',
+        ],
+        balcony: [
+            '.wwwwwww.',
+            '.wWWWWWw.',
+            '.wWWWWWw.',
+            'AAAAAAAAA',
+            'A.A.A.A.A',
+            'AAAAAAAAA',
+        ],
+        shutters: [
+            '..RRRR..',
+            '.RRRRRR.',
+            'AAOWWOAA',
+            'AAOWWOAA',
+            'AAOOOOAA',
+            '.wwwwww.',
+        ],
+        bottles: [
+            'OOOOOOO',
+            '.A.b.M.',
+            '.A.b.M.',
+            'OOOOOOO',
+            '.N.A.g.',
+            '.N.A.g.',
+            'OOOOOOO',
+        ],
+
+        // Map
+        annex: [
+            '....A...',
+            '....AA..',
+            '....O...',
+            '..YYYYY.',
+            '.YTTTTTY',
+            'bbYYYYYb',
+            'bbbbbbbb',
+        ],
         bridgeGlyph: [
             'O....O',
             'OAAAAO',
@@ -777,9 +1211,27 @@ const Px = (() => {
             'O.AA.O',
         ],
         dockGlyph: [
+            '......A',
+            '......O',
             'KKKKKKK',
             '.O..O..',
             '.O..O..',
+        ],
+        grovepath: [
+            '.T....T.',
+            'TTT..TTT',
+            '.K.AA.K.',
+            '...AA...',
+            '..AA....',
+            '..AA....',
+        ],
+        overlook: [
+            '...A....',
+            'O.OAO...',
+            'OOOOO...',
+            'ppppp...',
+            'ppppppbb',
+            'pppppppB',
         ],
         treeGlyph: [
             '.TTT.',
@@ -790,18 +1242,93 @@ const Px = (() => {
             '..K..',
         ],
         spring: [
-            '.bbbb.',
-            'bBBBBb',
-            'bBBBBb',
-            '.bbbb.',
+            '.pppp.',
+            'pbBBAp',
+            'pBBbBp',
+            '.pppp.',
+        ],
+        beach: [
+            'BbBbBbBb',
+            'bbbbbbbb',
+            'YYYYYYYY',
+            'YAYYYAYY',
+            'YYYYYYYY',
         ],
         tower: [
-            '.OOO.',
-            '.OAO.',
-            '.OOO.',
-            '.KKK.',
-            '.KKK.',
-            'KKKKK',
+            '..OOO..',
+            '..OAO..',
+            '..OOO..',
+            '..KKK..',
+            '..KKK..',
+            '.TTTTT.',
+            'TTTTTTT',
+        ],
+        marker: [
+            '.AAA.',
+            '.AaA.',
+            '.AAA.',
+            '..O..',
+            '..O..',
+            'bbObb',
+            'bbbbb',
+        ],
+        tidesteps: [
+            'AA......',
+            'ppAA....',
+            'ppppAA..',
+            'ppppppAA',
+            'bbbbbbbb',
+        ],
+        cave: [
+            '.ppppp.',
+            'ppppppp',
+            'ppAAApp',
+            'pA0A0Ap',
+            'pA0A0Ap',
+        ],
+        boardwalk: [
+            'S.s...S.',
+            'AAAAAAAA',
+            'O..O..O.',
+            'bbbbbbbb',
+        ],
+        loop: [
+            '.AAAA.',
+            'A....A',
+            'A.TT.A',
+            'A....A',
+            '.AAAA.',
+        ],
+        quarry: [
+            '....O..A',
+            '....OAA.',
+            '..ppOP..',
+            '.pPPOPp.',
+            'pPPpppPp',
+            'pppppppp',
+        ],
+        hedge: [
+            'SsS..SsS',
+            'SSSAASSS',
+            'SMSAASMS',
+            'SSSAASSS',
+        ],
+        telescope: [
+            'G.....G',
+            '....AA.',
+            '...AA..',
+            '..AA...',
+            '..O.O..',
+            '.O...O.',
+            'ppppppp',
+        ],
+        pier: [
+            '......O.',
+            '.....O.O',
+            '....O..A',
+            'KKKKKKK.',
+            '.O..O...',
+            'bObbObbb',
         ],
         buoy: [
             '..A..',
@@ -809,67 +1336,160 @@ const Px = (() => {
             '.AAA.',
             'bbbbb',
         ],
-        cave: [
-            '.ppppp.',
-            'ppppppp',
-            'pp000pp',
-            'p00000p',
-        ],
         path: [
             'AA......',
             '..AA....',
             '....AA..',
             '......AA',
         ],
-        star: [
-            '...G...',
-            '..GGG..',
-            'GGGGGGG',
-            '..GGG..',
-            '.G...G.',
-        ],
+    };
+
+    // Every catalog item (agent/config.py MARKET_CATALOG) gets its own
+    // picture; no two items in one category share a glyph.
+    const ITEM_GLYPH_BY_KEY = {
+        // decor
+        lantern_path: 'lantern', harbor_lanterns: 'lamppost', market_bunting: 'banner',
+        tide_pool_garden: 'spring', flower_boxes: 'flower', pebble_mosaics: 'mosaic',
+        fountain_tile: 'fountain', picnic_cloth: 'cloth', wind_chimes: 'chime',
+        shell_border: 'shell', herb_planters: 'planter', village_banners: 'flag',
+        firefly_jars: 'jar', mossy_steps: 'steps', tea_table: 'table',
+        orchard_crates: 'crate', birdbath: 'birdbath', moon_mirror: 'mirror',
+        painted_signposts: 'sign', sun_dial: 'dial',
+        // outfit
+        mayors_hat: 'tophat', resident_sashes: 'sash', straw_hats: 'hat',
+        explorer_cloaks: 'cloak', work_aprons: 'apron', scholar_specs: 'specs',
+        rain_capes: 'cape', festival_masks: 'mask', wool_scarves: 'scarf',
+        sailor_caps: 'cap', gardening_gloves: 'glove', messenger_bags: 'bag',
+        music_vests: 'vest', night_hoods: 'hood', brass_badges: 'accessory',
+        ribbon_belts: 'belt', boot_polish: 'boot', travel_pouches: 'pouch',
+        pocket_watches: 'watch', star_pins: 'star',
+        // weather
+        sunbeam_charm: 'sunGlyph', cloud_kite: 'kite', rain_bell: 'bell',
+        breeze_streamers: 'streamer', rainbow_prism: 'prism', fog_lantern: 'lantern',
+        storm_drums: 'drum', dew_collectors: 'dewbowl', aurora_glass: 'aurora',
+        tide_whistle: 'whistle', noon_chimes: 'chime', dusk_filter: 'sunset',
+        cloud_seeds: 'cloudGlyph', wind_sock: 'windsock', thunder_jars: 'stormjar',
+        mist_fountain: 'fountain', comet_lens: 'comet', moonbeam_charm: 'moon',
+        weather_vane: 'vane', sun_sail: 'sail',
+        // building
+        lighthouse_skin: 'lighthouseGlyph', observatory_roof: 'dome',
+        market_roof_tiles: 'tiles', ruleboard_roof_cap: 'hut',
+        registry_archives: 'shelf', townhall_bell: 'belfry', study_lamplight: 'lamp',
+        postcard_awning: 'awning', charter_pillars: 'pillars', chronicle_stacks: 'books',
+        bakery_facade: 'storefront', bathhouse_tiles: 'bathhouse',
+        greenhouse_frame: 'greenhouse', workshop_chimney: 'chimney',
+        inn_windowboxes: 'windowbox', schoolhouse_clock: 'clocktower',
+        dockmaster_booth: 'booth', library_balcony: 'balcony',
+        tea_shop_shutters: 'shutters', apothecary_shelves: 'bottles',
+        // map
+        cove_expansion: 'annex', north_isle_bridge: 'bridgeGlyph', south_dock: 'dockGlyph',
+        west_grove_path: 'grovepath', east_overlook: 'overlook', orchard_corner: 'treeGlyph',
+        hidden_spring: 'spring', shell_beach: 'beach', watchtower_hill: 'tower',
+        ferry_marker: 'marker', tidal_steps: 'tidesteps', cave_gate: 'cave',
+        marsh_walkway: 'boardwalk', lighthouse_point: 'lighthouseGlyph',
+        meadow_loop: 'loop', quarry_nook: 'quarry', garden_lane: 'hedge',
+        stargaze_plateau: 'telescope', fishing_pier: 'pier', reef_marker: 'buoy',
+    };
+
+    // Fallback for keys outside the catalog: whole `_`-separated tokens only
+    // (so "booth" never matches "boot"), specific families before generic ones.
+    const GLYPH_TOKEN_RULES = [
+        [['lighthouse'], 'lighthouseGlyph'],
+        [['thunder'], 'stormjar'],
+        [['booth', 'kiosk'], 'booth'],
+        [['tower', 'watchtower'], 'tower'],
+        [['bridge'], 'bridgeGlyph'],
+        [['dock', 'docks'], 'dockGlyph'],
+        [['pier', 'piers'], 'pier'],
+        [['observatory', 'dome'], 'dome'],
+        [['comet', 'comets'], 'comet'],
+        [['moon', 'moonbeam'], 'moon'],
+        [['aurora'], 'aurora'],
+        [['star', 'stars'], 'star'],
+        [['sunbeam', 'sun', 'noon'], 'sunGlyph'],
+        [['lantern', 'lanterns'], 'lantern'],
+        [['lamp', 'lamps', 'lamplight'], 'lamp'],
+        [['jar', 'jars'], 'jar'],
+        [['flower', 'flowers', 'herb', 'herbs', 'garden'], 'flower'],
+        [['planter', 'planters'], 'planter'],
+        [['bunting', 'banner', 'banners'], 'banner'],
+        [['streamer', 'streamers', 'ribbon', 'ribbons'], 'streamer'],
+        [['shell', 'shells'], 'shell'],
+        [['pebble', 'pebbles', 'mosaic', 'mosaics'], 'mosaic'],
+        [['fountain', 'fountains', 'mist'], 'fountain'],
+        [['birdbath'], 'birdbath'],
+        [['bell', 'bells'], 'bell'],
+        [['chime', 'chimes'], 'chime'],
+        [['whistle', 'whistles'], 'whistle'],
+        [['steps', 'stairs'], 'steps'],
+        [['crate', 'crates'], 'crate'],
+        [['table', 'tables'], 'table'],
+        [['cloth', 'blanket'], 'cloth'],
+        [['sign', 'signs', 'signpost', 'signposts'], 'sign'],
+        [['marker', 'markers'], 'marker'],
+        [['clock', 'clocks'], 'clocktower'],
+        [['watch', 'watches'], 'watch'],
+        [['dial', 'dials'], 'dial'],
+        [['hat', 'hats'], 'hat'],
+        [['cap', 'caps'], 'cap'],
+        [['cloak', 'cloaks'], 'cloak'],
+        [['cape', 'capes'], 'cape'],
+        [['hood', 'hoods'], 'hood'],
+        [['scarf', 'scarves'], 'scarf'],
+        [['apron', 'aprons'], 'apron'],
+        [['glove', 'gloves'], 'glove'],
+        [['boot', 'boots'], 'boot'],
+        [['mask', 'masks'], 'mask'],
+        [['vest', 'vests'], 'vest'],
+        [['sash', 'sashes'], 'sash'],
+        [['belt', 'belts'], 'belt'],
+        [['specs', 'glasses'], 'specs'],
+        [['badge', 'badges', 'pin', 'pins'], 'accessory'],
+        [['bag', 'bags', 'satchel'], 'bag'],
+        [['pouch', 'pouches'], 'pouch'],
+        [['cloud', 'clouds', 'fog'], 'cloudGlyph'],
+        [['kite', 'kites'], 'kite'],
+        [['sock', 'windsock'], 'windsock'],
+        [['sail', 'sails'], 'sail'],
+        [['prism', 'rainbow', 'glass', 'lens'], 'prism'],
+        [['drum', 'drums', 'storm'], 'drum'],
+        [['vane', 'breeze', 'wind'], 'vane'],
+        [['shelf', 'shelves', 'archive', 'archives', 'library'], 'shelf'],
+        [['books', 'stacks'], 'books'],
+        [['awning'], 'awning'],
+        [['pillar', 'pillars'], 'pillars'],
+        [['chimney'], 'chimney'],
+        [['greenhouse'], 'greenhouse'],
+        [['grove', 'orchard', 'tree', 'trees'], 'treeGlyph'],
+        [['spring', 'pool', 'cove'], 'spring'],
+        [['beach'], 'beach'],
+        [['buoy', 'reef'], 'buoy'],
+        [['cave'], 'cave'],
+        [['quarry'], 'quarry'],
+        [['overlook', 'cliff'], 'overlook'],
+        [['hill', 'plateau'], 'tower'],
+        [['walkway', 'boardwalk'], 'boardwalk'],
+        [['loop'], 'loop'],
+        [['lane', 'path', 'trail'], 'path'],
+    ];
+
+    const CATEGORY_GLYPH_FALLBACK = {
+        decor: 'lantern',
+        outfit: 'hat',
+        weather: 'sunGlyph',
+        building: 'house',
+        map: 'path',
     };
 
     function itemGlyphKind(key, category) {
         const k = String(key || '').toLowerCase();
         const c = String(category || '').toLowerCase();
-        if (/star|moon|comet|aurora/.test(k)) return 'star';
-        if (/lantern|light|lamp|jar/.test(k) && c !== 'building') return 'lantern';
-        if (/flower|herb|planter|garden(?!_lane)/.test(k)) return 'flower';
-        if (/bunting|banner|streamer|sash|ribbon|mask|vest/.test(k)) return 'banner';
-        if (/shell|pebble|mosaic|reef/.test(k)) return 'shell';
-        if (/fountain|birdbath|mist|dew|pool|mirror|spring/.test(k)) return 'fountain';
-        if (/chime|bell|whistle/.test(k)) return 'chime';
-        if (/steps|mossy|walkway|loop|lane|path/.test(k)) return c === 'map' ? 'path' : 'steps';
-        if (/crate|table|cloth|pouch/.test(k)) return 'crate';
-        if (/sign|marker|ferry/.test(k)) return 'sign';
-        if (/dial|watch|clock/.test(k)) return 'dial';
-        if (/hat|cap/.test(k)) return 'hat';
-        if (/cloak|cape|hood|scarf|apron|glove|boot/.test(k)) return 'cloak';
-        if (/spec/.test(k)) return 'specs';
-        if (/badge|pin|polish|charm/.test(k)) return 'accessory';
-        if (/bag/.test(k)) return 'bag';
-        if (/sun|beam|noon/.test(k)) return 'sunGlyph';
-        if (/cloud|fog|seed/.test(k)) return 'cloudGlyph';
-        if (/kite|sock|sail/.test(k)) return 'kite';
-        if (/prism|rainbow|glass|filter|lens/.test(k)) return 'prism';
-        if (/drum|thunder|storm/.test(k)) return 'drum';
-        if (/vane|breeze|wind/.test(k)) return 'vane';
-        if (/lighthouse/.test(k)) return 'lighthouseGlyph';
-        if (/dome|observatory/.test(k)) return 'dome';
-        if (/shelf|archive|stack|library/.test(k)) return 'shelf';
-        if (/bridge/.test(k)) return 'bridgeGlyph';
-        if (/dock|pier/.test(k)) return 'dockGlyph';
-        if (/grove|orchard|tree/.test(k)) return 'treeGlyph';
-        if (/cove|beach|tidal|marsh/.test(k)) return 'spring';
-        if (/tower|overlook|plateau|hill/.test(k)) return 'tower';
-        if (/buoy/.test(k)) return 'buoy';
-        if (/cave|quarry|nook/.test(k)) return 'cave';
-        if (c === 'outfit') return 'hat';
-        if (c === 'weather') return 'sunGlyph';
-        if (c === 'building') return 'house';
-        if (c === 'map') return 'path';
-        return 'lantern';
+        if (Object.prototype.hasOwnProperty.call(ITEM_GLYPH_BY_KEY, k)) return ITEM_GLYPH_BY_KEY[k];
+        const tokens = new Set(k.split(/[^a-z0-9]+/).filter(Boolean));
+        for (const [words, kind] of GLYPH_TOKEN_RULES) {
+            if (words.some(word => tokens.has(word))) return kind;
+        }
+        return CATEGORY_GLYPH_FALLBACK[c] || 'lantern';
     }
 
     function itemGlyph(key, category, accent = '#d14b3d', { scale = 5, dx = 0, dy = 0 } = {}) {
@@ -895,6 +1515,8 @@ const Px = (() => {
             B: '#2f7ea6',
             d: '#3d2e4a',
             p: '#8b8578',
+            P: '#bdb5a6',
+            Y: '#f2d491',
             0: INK,
         };
         return sprite(art, palette, { scale, dx, dy, cls: 'px-item' });
@@ -953,8 +1575,8 @@ const Px = (() => {
             'kWkkWk',
             'kkddkk',
         ]);
-        // Palm
-        stamp(g, 27, 10, [
+        // Palm — trunk at x=25 so it stands on the island's top sand row.
+        stamp(g, 23, 10, [
             'T.T.T',
             '.TTT.',
             '..K..',

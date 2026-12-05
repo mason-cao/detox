@@ -260,6 +260,7 @@ def test_agent_default_version_matches_api_package_version():
     expected = api_project["project"]["version"]
 
     assert f'APP_VERSION = os.environ.get("DETOX_APP_VERSION", "{expected}")' in config
+    assert f'    version: str = "{expected}"' in _read("api/app/config.py")
 
 
 def test_mobile_isle_layout_stacks_overlays_below_hud():

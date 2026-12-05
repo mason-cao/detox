@@ -117,35 +117,49 @@ def generate_card(date):
     def line(points, fill, width=4):
         draw.line(points, fill=fill, width=width, joint="curve")
 
-    # Pixel-art island vignette. Mirrors web/js/pixel-sprites.js
-    # postcardScene(): a character grid painted as square cells.
-    PIXEL_SCENE = [
-        "............................................",
-        "...CCC..........................G.G.G......",
-        "..CCCCCC........................gggg.......",
-        ".CCCCCCCCC.....................Gggggg......",
-        "................CCC.............gggg.......",
-        "...............CCCCC............G.G.G......",
-        "............................................",
-        "............................................",
-        "............................................",
-        "..................RRRR......TT.TT...........",
-        ".................RRRRRR......TTT............",
-        ".................kWkkWk.......K.............",
-        ".................kkddkk.......K.............",
-        "..........ssssssssssssssssss................",
-        ".......ssssssssssssssssssssssss.............",
-        ".....ssssTTTTTTTTTTTTTTTTssssss.............",
-        "....ssssTTTTTTTTTTTTTTTTTTssss..............",
-        "....ssssTTTTTTTTTTTTTTTTTTsssss.............",
-        ".....ssssTTTTTTTTTTTTTTssss.................",
-        ".......ssssssssssssssss.....................",
-        "............................................",
-        "....ww.ww.ww................................",
-        "..........................ww.ww............",
-        "............................................",
-    ]
+    # Pixel-art island vignette. Built with the same fills and stamps as
+    # web/js/pixel-sprites.js postcardScene() (44x28 grid) and painted as
+    # square cells, so the PNG and the Postcards view show one scene.
+    scene_w, scene_h = 44, 28
+    scene = [["." for _ in range(scene_w)] for _ in range(scene_h)]
+
+    def fill_cells(x, y, w, h, ch):
+        for j in range(y, min(y + h, scene_h)):
+            for i in range(x, min(x + w, scene_w)):
+                scene[j][i] = ch
+
+    def stamp(x, y, art):
+        for j, row in enumerate(art):
+            for i, ch in enumerate(row):
+                if ch != "." and 0 <= y + j < scene_h and 0 <= x + i < scene_w:
+                    scene[y + j][x + i] = ch
+
+    fill_cells(0, 0, 44, 17, "S")
+    fill_cells(0, 17, 44, 11, "B")
+    fill_cells(0, 17, 44, 1, "b")
+    stamp(35, 2, ["G.G.G", ".ggg.", "Ggggg", ".ggg.", "G.G.G"])
+    stamp(6, 3, ["..CCC....", ".CCCCCC..", "CCCCCCCCC"])
+    stamp(24, 6, [".CCC.", "CCCCC"])
+    stamp(4, 20, ["ww.ww.ww"])
+    stamp(30, 23, ["ww.ww"])
+    stamp(12, 13, [
+        "......ssssssss......",
+        "...ssssssssssssss...",
+        ".ssssTTTTTTTTssss...",
+        "ssssTTTTTTTTTTssss..",
+        "ssssTTTTTTTTTTsssss.",
+        ".ssssTTTTTTTTssss...",
+        "...ssssssssssss.....",
+    ])
+    stamp(18, 11, [".RRRR.", "RRRRRR", "kWkkWk", "kkddkk"])
+    stamp(23, 10, ["T.T.T", ".TTT.", "..K..", "..K.."])
+
     PIXEL_COLORS = {
+        "S": (168, 220, 239),
+        "B": (47, 126, 166),
+        "b": (90, 167, 199),
+        # rgba(255,248,232,0.7) over the sea, pre-blended for RGB output.
+        "w": (193, 211, 212),
         "C": (255, 248, 232),
         "G": (255, 201, 60),
         "g": (255, 221, 107),
@@ -156,31 +170,20 @@ def generate_card(date):
         "W": (253, 243, 216),
         "d": (61, 46, 74),
         "K": (123, 86, 53),
-        "w": (255, 248, 232),
     }
 
-    def draw_island(cx, cy, scale=1.0):
-        cell = int(15 * scale)
-        cols = len(PIXEL_SCENE[0])
-        rows_n = len(PIXEL_SCENE)
-        left = cx - (cols * cell) // 2
-        top = cy - (rows_n * cell) // 2
-        for j, row in enumerate(PIXEL_SCENE):
+    def draw_island(cx, cy, cell=15):
+        left = cx - (scene_w * cell) // 2
+        top = cy - (scene_h * cell) // 2
+        for j, row in enumerate(scene):
             for i, ch in enumerate(row):
                 color = PIXEL_COLORS.get(ch)
                 if not color:
                     continue
                 x0 = left + i * cell
                 y0 = top + j * cell
-                draw.rectangle([x0, y0, x0 + cell, y0 + cell], fill=color)
-
-    # Sea motion lines.
-    for offset in (760, 920, 1120, 1350, 1540):
-        line(
-            [(70, offset), (230, offset - 24), (390, offset + 18), (570, offset - 10), (820, offset + 20), (1010, offset - 8)],
-            (255, 248, 232),
-            5,
-        )
+                draw.rectangle([x0, y0, x0 + cell - 1, y0 + cell - 1], fill=color)
+        rect([left - 4, top - 4, left + scene_w * cell + 3, top + scene_h * cell + 3], None, palette["ink"], 4)
 
     # Postcard face.
     card = [72, 92, W - 72, H - 92]
@@ -196,7 +199,7 @@ def generate_card(date):
     draw.ellipse([815, 178, 905, 250], fill=palette["coin"], outline=palette["ink"], width=4)
     centered_text(860, 198, "D", font_large, palette["ink"])
 
-    draw_island(W // 2, 520, 1.05)
+    draw_island(W // 2, 522, cell=15)
 
     # Main total panel.
     rect([160, 760, W - 160, 1010], palette["sand"], palette["ink"], 6)
@@ -210,11 +213,14 @@ def generate_card(date):
         ("Longest Session", format_time(stats.get("continuous_use_minutes", 0))),
     ]
 
+    # Columns share the Top Apps margins (132..W-132) so the row is centered
+    # inside the inner frame (104..W-104) with equal gutters.
     y_pos = 1075
-    col_w = (W - 200) // len(stat_items)
+    row_left, row_right, gutter = 132, W - 132, 24
+    col_w = (row_right - row_left - gutter * (len(stat_items) - 1)) // len(stat_items)
     for i, (label, value) in enumerate(stat_items):
-        x1 = 120 + col_w * i
-        x2 = x1 + col_w - 22
+        x1 = row_left + (col_w + gutter) * i
+        x2 = x1 + col_w
         rect([x1, y_pos, x2, y_pos + 132], palette["parchment"], palette["ink"], 4)
         centered_text((x1 + x2) // 2, y_pos + 26, value, font_medium, palette["ink"], col_w - 42)
         centered_text((x1 + x2) // 2, y_pos + 82, label, font_tiny, palette["ink_soft"], col_w - 42)

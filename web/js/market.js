@@ -306,7 +306,10 @@ const Market = {
             map:      ['#d2eaf3', '#a9d4e5'],
         };
         const [c1, c2] = backdrops[category] || backdrops.decor;
-        const gid = `pv-${this.domId(key)}`;
+        // An owned item renders in STALLS and INVENTORY, so the gradient id
+        // needs a per-render suffix to stay unique in the document.
+        this.previewSeq = (this.previewSeq || 0) + 1;
+        const gid = `pv-${this.domId(key)}-${this.previewSeq}`;
 
         return `
             <svg class="stall-preview" viewBox="0 0 112 84" role="presentation" data-preview-scene="${App.escapeAttr(sceneKey)}">

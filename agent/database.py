@@ -881,6 +881,7 @@ def get_market_inventory():
                 "spend_id": row["id"],
                 "item_key": row["item_key"],
                 "name": item.get("name", row["item_key"]),
+                "category": item.get("category"),
                 "currency": row["currency"],
                 "price": int(row["amount"]),
                 "purchased_at": row["created_at"],
