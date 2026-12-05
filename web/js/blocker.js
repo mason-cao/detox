@@ -210,12 +210,14 @@ const Blocker = {
             limit = h * 60 + m;
             if (limit <= 0) return;
         }
-        await App.api('/api/blocks', {
-            method: 'POST',
-            body: { app_name: appName, block_type: 'blocked', daily_limit_minutes: limit },
-        });
+        const saved = await App.postWithConfirm(
+            '/api/blocks',
+            { app_name: appName, block_type: 'blocked', daily_limit_minutes: limit },
+            { title: 'CLOSE THIS APP?', confirmLabel: 'BANISH' },
+        );
+        if (!saved) return;
         App.invalidateAppSuggestions();
-        document.querySelector('.modal-overlay').remove();
+        document.querySelector('.modal-overlay')?.remove();
         App.toast(`${appName} banished`, 'success');
         const content = document.getElementById('content');
         await this.render(content);
@@ -293,10 +295,12 @@ const Blocker = {
 
     async toggleCategory(category, block) {
         if (block) {
-            await App.api('/api/category-blocks', {
-                method: 'POST',
-                body: { category_name: category },
-            });
+            const saved = await App.postWithConfirm(
+                '/api/category-blocks',
+                { category_name: category },
+                { title: 'CLOSE THIS APP?', confirmLabel: 'BANISH ALL' },
+            );
+            if (!saved) return;
             App.toast(`${category} residents banished`, 'warning');
         } else {
             await App.api(`/api/category-blocks/${encodeURIComponent(category)}`, { method: 'DELETE' });

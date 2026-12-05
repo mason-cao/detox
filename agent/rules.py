@@ -35,6 +35,16 @@ def _write_state(key: str, value: str) -> None:
         )
 
 
+def import_local_rules() -> dict:
+    """Upload this Mac's local rules to the account (cloud keeps its own on conflict)."""
+    payload = db.get_local_rules_for_import()
+    if not any(payload.values()):
+        return {}
+    resp = cloud.post_json("/v1/rules/import", payload)
+    imported = resp.get("imported") if isinstance(resp, dict) else None
+    return imported if isinstance(imported, dict) else {}
+
+
 def pull_once() -> str:
     """Fetch /v1/rules. Returns 'unchanged' / 'applied' / 'unpaired' / 'error: …'."""
     if not cloud.is_paired():

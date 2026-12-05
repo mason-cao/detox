@@ -37,6 +37,7 @@ def _patch_cloud(monkeypatch, stub):
     monkeypatch.setattr(cloud, "post_json", stub.post_json)
     monkeypatch.setattr(sync.cloud, "is_paired", stub.is_paired)
     monkeypatch.setattr(sync.cloud, "post_json", stub.post_json)
+    monkeypatch.setattr(cloud, "token_device_id", lambda: "server-device-id")
 
 
 def test_unpaired_flush_makes_no_http_call(tmp_path, monkeypatch):
@@ -51,7 +52,7 @@ def test_unpaired_flush_makes_no_http_call(tmp_path, monkeypatch):
 
     result = sync.flush()
     assert result["status"] == "unpaired"
-    assert result["pending"] == 1
+    assert result["pending"] == 0
     assert stub.calls == []
 
 

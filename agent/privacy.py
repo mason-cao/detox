@@ -18,9 +18,8 @@ in ``docs/privacy.md``:
 - Rows already ingested before ghost mode was enabled remain in cleartext on
   the server. Disabling ghost mode does not retroactively rotate hashes.
 
-The setting is read from the cloud_settings mirror once paired so the cloud
-dashboard's toggle propagates to the agent's egress decision; pre-pair the
-agent reads the local ``settings`` row directly.
+Once paired, ghost mode is on if either the local setting or the cloud
+setting (via the cloud_settings mirror) is on.
 """
 
 from __future__ import annotations
@@ -42,7 +41,14 @@ def _cloud_authoritative() -> bool:
 
 
 def is_enabled() -> bool:
-    """True when ghost mode is on. Reads cloud mirror if paired, else local."""
+    """True when ghost mode is on locally *or* in the paired cloud account.
+
+    A privacy switch should only ever add protection: turning it on in
+    either place hashes egress, and neither side can silently turn off the
+    other's choice.
+    """
+    if _truthy(db.get_setting(GHOST_MODE_KEY, "0")):
+        return True
     if _cloud_authoritative():
         with db.get_db() as conn:
             row = conn.execute(
@@ -51,7 +57,7 @@ def is_enabled() -> bool:
             ).fetchone()
         if row is not None:
             return _truthy(row["value"])
-    return _truthy(db.get_setting(GHOST_MODE_KEY, "0"))
+    return False
 
 
 def _truthy(value) -> bool:

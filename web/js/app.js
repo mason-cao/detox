@@ -145,9 +145,53 @@ const App = {
         const data = contentType.includes('application/json') ? await res.json() : await res.text();
         if (!res.ok) {
             const message = data && data.error ? data.error : `Request failed (${res.status})`;
-            throw new Error(message);
+            const error = new Error(message);
+            error.status = res.status;
+            error.code = data && data.code ? data.code : null;
+            throw error;
         }
         return data;
+    },
+
+    // POST a rule change; if the server says it would close the app the
+    // user is in right now, ask first and resend with confirm: true.
+    async postWithConfirm(path, body, { title = 'ARE YOU SURE?', confirmLabel = 'DO IT' } = {}) {
+        try {
+            return await this.api(path, { method: 'POST', body });
+        } catch (e) {
+            if (e.code !== 'confirm_required') throw e;
+            const ok = await this.confirmDialog(title, e.message, confirmLabel);
+            if (!ok) return null;
+            return this.api(path, { method: 'POST', body: { ...body, confirm: true } });
+        }
+    },
+
+    confirmDialog(title, message, confirmLabel = 'CONFIRM') {
+        return new Promise(resolve => {
+            let settled = false;
+            const finish = (value) => {
+                if (settled) return;
+                settled = true;
+                modal.remove();
+                resolve(value);
+            };
+            const modal = this.openModal(`
+                <div class="pixel-modal">
+                    <h2 class="pixel-modal__title">${this.escapeHtml(title)}</h2>
+                    <p class="rule-board__copy">${this.escapeHtml(message)}</p>
+                    <div class="pixel-modal__actions">
+                        <button class="pixel-button" type="button" data-confirm="no">CANCEL</button>
+                        <button class="pixel-button pixel-button--danger" type="button" data-confirm="yes">${this.escapeHtml(confirmLabel)}</button>
+                    </div>
+                </div>
+            `, '[data-confirm="no"]');
+            modal.querySelector('[data-confirm="no"]').addEventListener('click', () => finish(false));
+            modal.querySelector('[data-confirm="yes"]').addEventListener('click', () => finish(true));
+            const observer = new MutationObserver(() => {
+                if (!modal.isConnected) { observer.disconnect(); finish(false); }
+            });
+            observer.observe(document.body, { childList: true });
+        });
     },
 
     async getAppSuggestions({ refresh = false } = {}) {

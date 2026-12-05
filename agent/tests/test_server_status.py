@@ -11,7 +11,7 @@ def test_status_ignores_unrelated_live_pid(tmp_path, monkeypatch):
     response = server.app.test_client().get("/api/status")
 
     assert response.status_code == 200
-    assert response.get_json() == {"monitor_running": False}
+    assert response.get_json()["monitor_running"] is False
 
 
 def test_status_uses_in_process_monitor_provider(tmp_path, monkeypatch):
@@ -27,7 +27,7 @@ def test_status_uses_in_process_monitor_provider(tmp_path, monkeypatch):
         server.set_monitor_status_provider(None)
 
     assert response.status_code == 200
-    assert response.get_json() == {"monitor_running": True}
+    assert response.get_json()["monitor_running"] is True
 
 
 def test_policy_docs_are_served_from_configured_docs_dir(tmp_path, monkeypatch):

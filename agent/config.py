@@ -38,6 +38,7 @@ def _resolve_data_dir(base_dir, frozen=None, home_dir=None):
 DATA_DIR = _resolve_data_dir(BASE_DIR)
 DB_PATH = os.path.join(DATA_DIR, "screentime.db")
 PID_FILE = os.path.join(DATA_DIR, "monitor.pid")
+MONITOR_LOCK_FILE = os.path.join(DATA_DIR, "monitor.lock")
 LOG_PATH = os.path.join(DATA_DIR, "monitor.log")
 CARDS_DIR = os.path.join(DATA_DIR, "cards")
 WEB_DIR = _resolve_web_dir(BASE_DIR)
@@ -54,19 +55,28 @@ SERVER_PORT = 5050
 STALL_THRESHOLD_SECONDS = 30
 SESSION_GAP_THRESHOLD = 5  # seconds gap to consider a new session
 DEFAULT_IDLE_TIMEOUT_MINUTES = 5
+BEDTIME_REMINDER_WINDOW_HOURS = 6  # remind once within this many hours after bedtime
 MAX_IDLE_TIMEOUT_MINUTES = 120
 
 CLOUD_API_BASE = os.environ.get("DETOX_CLOUD_API_BASE", "https://api.detox.app")
 CLOUD_PULL_INTERVAL_SECONDS = 30
 CLOUD_PUSH_INTERVAL_SECONDS = 300
 CLOUD_HTTP_TIMEOUT_SECONDS = 5
-CLOUD_INGEST_BATCH_ROWS = 200
+CLOUD_INGEST_BATCH_ROWS = 500  # api accepts up to 1000 rows per request
+CLOUD_MAX_BATCHES_PER_FLUSH = 20
+CLOUD_PAIRING_CACHE_SECONDS = 30
 
 DEFAULT_SETTINGS = {
     "idle_timeout_minutes": str(DEFAULT_IDLE_TIMEOUT_MINUTES),
     "whitelist_mode": "0",
     "ghost_mode": "0",
 }
+
+# Settings the dashboard may write through POST /api/settings. Everything
+# else in the settings table is internal state (rollup markers, the ghost
+# mode salt) and stays server-owned.
+USER_SETTING_KEYS = frozenset(DEFAULT_SETTINGS)
+INTERNAL_SETTING_KEYS = frozenset({"ghost_mode_salt", "last_rollup_date"})
 
 DAILY_CAP_SUNLIGHT = 120
 
@@ -292,6 +302,23 @@ FOCUS_MODE_RECOVERY_APPS = {
     "Terminal",
     "iTerm2",
 }
+
+# Never force-quit these, whatever the rules say: the recovery apps keep a
+# way to undo a bad rule, and the rest are macOS (or Detox) itself.
+PROTECTED_APPS = frozenset(FOCUS_MODE_RECOVERY_APPS | {
+    "Detox",
+    "loginwindow",
+    "ScreenSaverEngine",
+    "SecurityAgent",
+    "UserNotificationCenter",
+    "Dock",
+    "SystemUIServer",
+    "WindowServer",
+    "Spotlight",
+    "ControlCenter",
+    "NotificationCenter",
+    "coreautha",
+})
 
 os.makedirs(DATA_DIR, exist_ok=True)
 os.makedirs(CARDS_DIR, exist_ok=True)

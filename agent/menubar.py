@@ -13,7 +13,7 @@ import rumps
 
 from agent import cloud, database as db, keychain, rules, sync
 from agent.config import APP_VERSION, LOG_PATH, SERVER_PORT
-from agent.monitor import Monitor
+from agent.monitor import Monitor, acquire_singleton_lock
 
 
 GLYPH_ACTIVE = "🔆"
@@ -100,6 +100,8 @@ class DetoxApp(rumps.App):
 
         self._monitor = None
         self._monitor_thread = None
+        self._monitor_lock = None
+        self._external_monitor = False
         self._flask_thread = None
         self._paused = False
         self._rules_puller = None
@@ -164,6 +166,14 @@ class DetoxApp(rumps.App):
 
     def _start_monitor(self):
         db.init_db()
+        if self._monitor_lock is None:
+            # Held for the app's lifetime (including while paused) so a
+            # ./start.sh daemon can't record the same usage a second time.
+            self._monitor_lock = acquire_singleton_lock()
+        if self._monitor_lock is None:
+            self._external_monitor = True
+            return
+        self._external_monitor = False
         self._monitor = Monitor()
         self._monitor_thread = self._monitor.start_in_thread()
 
@@ -178,7 +188,8 @@ class DetoxApp(rumps.App):
     def _start_flask(self):
         from agent import server as server_module
 
-        server_module.set_monitor_status_provider(self._monitor_is_running)
+        if not self._external_monitor:
+            server_module.set_monitor_status_provider(self._monitor_is_running)
         flask_app = server_module.app
 
         def serve():
@@ -240,6 +251,7 @@ class DetoxApp(rumps.App):
         if not cloud.is_paired():
             return
         keychain.clear_jwt()
+        cloud.invalidate_pairing_cache()
         db.clear_rules_mirror()
         rumps.notification(
             "Detox",
@@ -349,6 +361,11 @@ class DetoxApp(rumps.App):
         except Exception:
             minutes = 0
         self.today_label.title = f"Today: {_format_minutes(minutes)}"
+
+        if self._external_monitor:
+            self.title = GLYPH_ACTIVE
+            self.status_label.title = "Detox - Monitor running in ./start.sh"
+            return
 
         if self._paused:
             self.title = GLYPH_PAUSED

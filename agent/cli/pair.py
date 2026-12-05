@@ -12,7 +12,7 @@ from __future__ import annotations
 import platform
 import sys
 
-from agent import cloud, keychain
+from agent import cloud, keychain, rules
 from agent.config import APP_VERSION, CLOUD_API_BASE
 
 
@@ -74,8 +74,21 @@ def main() -> int:
         return 1
 
     keychain.store_jwt(token)
+    cloud.invalidate_pairing_cache()
     print(f"\n✓ Paired as {device_name} (device {device_id}).")
-    print("Restart the Detox menubar app to pick up the new state.")
+
+    # Carry this Mac's existing rules into the account (the cloud keeps any
+    # it already has), then pull so enforcement switches over immediately
+    # instead of leaving a gap until the first background pull.
+    try:
+        imported = rules.import_local_rules()
+        if imported:
+            print(f"  Imported local rules: {imported}")
+    except cloud.HTTPError as exc:
+        print(f"  Could not import local rules ({exc}); add them from the cloud dashboard.", file=sys.stderr)
+    status = rules.pull_once()
+    print(f"  Rules pull: {status}")
+    print("The menu-bar app picks this up within 30 seconds; no restart needed.")
     return 0
 
 

@@ -553,6 +553,7 @@ const Market = {
             unknown_spend: 'That inventory item could not be found.',
             unknown_inventory: 'That inventory item could not be found.',
             already_refunded: 'That item has already been refunded.',
+            cloud_managed: 'This Mac is paired: buy and refund from your cloud dashboard.',
         };
         return messages[code] || code || 'Market action failed.';
     },

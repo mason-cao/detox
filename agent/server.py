@@ -8,6 +8,7 @@ import time
 import subprocess
 from functools import wraps
 from datetime import datetime, timedelta
+from urllib.parse import urlparse
 from flask import Flask, jsonify, request, send_from_directory
 
 from agent.config import (
@@ -15,12 +16,16 @@ from agent.config import (
     CHANGELOG_ENTRIES,
     DEFAULT_SETTINGS,
     DOCS_DIR,
+    INTERNAL_SETTING_KEYS,
     WEB_DIR,
     MAX_IDLE_TIMEOUT_MINUTES,
     PID_FILE,
+    PROTECTED_APPS,
     SERVER_PORT,
+    USER_SETTING_KEYS,
 )
 from agent import database as db
+from agent import frontmost
 
 app = Flask(__name__, static_folder=None)
 
@@ -29,10 +34,59 @@ _monitor_status_provider = None
 
 
 class ApiError(Exception):
-    def __init__(self, message, status_code=400):
+    def __init__(self, message, status_code=400, code=None):
         super().__init__(message)
         self.message = message
         self.status_code = status_code
+        self.code = code
+
+
+CLOUD_MANAGED_MESSAGE = (
+    "This Mac is paired, so blocks, category blocks and goals are managed "
+    "from your cloud dashboard. Focus Mode still works here."
+)
+
+
+def cloud_managed_error():
+    return ApiError(CLOUD_MANAGED_MESSAGE, status_code=409, code="cloud_managed")
+
+
+# ── Request origin guard ────────────────────────────────────────────────
+#
+# The dashboard API is unauthenticated because it only listens on
+# 127.0.0.1. That alone doesn't stop a web page in the same browser from
+# (a) reaching it through DNS rebinding, which sends a foreign Host header,
+# or (b) submitting a cross-site form to a state-changing route. Reject
+# both.
+
+_LOCAL_HOSTNAMES = {"localhost", "127.0.0.1", "::1"}
+_SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def _hostname(value):
+    if not value:
+        return None
+    try:
+        return urlparse(value if "//" in value else f"//{value}").hostname
+    except ValueError:
+        return None
+
+
+@app.before_request
+def reject_foreign_requests():
+    if _hostname(request.host) not in _LOCAL_HOSTNAMES:
+        return jsonify({"error": "Forbidden host"}), 403
+    if request.method in _SAFE_METHODS:
+        return None
+    if request.headers.get("Sec-Fetch-Site") == "cross-site":
+        return jsonify({"error": "Cross-site request blocked"}), 403
+    origin = request.headers.get("Origin")
+    if origin is not None and _hostname(origin) not in _LOCAL_HOSTNAMES:
+        return jsonify({"error": "Cross-origin request blocked"}), 403
+    referer = request.headers.get("Referer")
+    if origin is None and referer and _hostname(referer) not in _LOCAL_HOSTNAMES:
+        return jsonify({"error": "Cross-origin request blocked"}), 403
+    return None
 
 
 def set_monitor_status_provider(provider):
@@ -114,6 +168,9 @@ def optional_positive_int(data, field_name):
 
 
 def normalize_setting(key, value):
+    if key not in USER_SETTING_KEYS:
+        raise ApiError(f"Unknown setting: {key}")
+
     if key == "idle_timeout_minutes":
         try:
             minutes = int(value)
@@ -145,22 +202,7 @@ def normalize_setting(key, value):
 
 
 def get_frontmost_app_name():
-    try:
-        result = subprocess.run(
-            [
-                "osascript",
-                "-e",
-                'tell application "System Events" to get name of first process whose frontmost is true',
-            ],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        return None
-    if result.returncode == 0 and result.stdout.strip():
-        return result.stdout.strip()
-    return None
+    return frontmost.get_frontmost_name()
 
 
 def get_installed_app_names():
@@ -196,7 +238,12 @@ def api_route(f):
                 db.run_rollup_if_needed()
             return f(*args, **kwargs)
         except ApiError as e:
-            return jsonify({"error": e.message}), e.status_code
+            body = {"error": e.message}
+            if e.code:
+                body["code"] = e.code
+            return jsonify(body), e.status_code
+        except db.RulesManagedError:
+            return jsonify({"error": CLOUD_MANAGED_MESSAGE, "code": "cloud_managed"}), 409
         except Exception as e:
             return jsonify({"error": str(e)}), 500
     return wrapper
@@ -506,6 +553,26 @@ def api_blocks_create():
     if block_type not in {"blocked", "whitelisted"}:
         raise ApiError("Invalid block_type")
     daily_limit_minutes = optional_positive_int(data, "daily_limit_minutes")
+    if block_type == "blocked":
+        if app_name in PROTECTED_APPS:
+            raise ApiError(
+                f"{app_name} can't be blocked: Detox keeps it available so you can always undo a rule.",
+                code="protected_app",
+            )
+        if db.rules_cloud_managed():
+            raise cloud_managed_error()
+        if not data.get("confirm"):
+            would_block_now = (
+                daily_limit_minutes is None
+                or db.get_app_total_today(app_name) >= daily_limit_minutes
+            )
+            current = get_frontmost_app_name()
+            if would_block_now and current and current == app_name:
+                raise ApiError(
+                    f"Blocking {app_name} will close it right away, and it's the app you're using now.",
+                    status_code=409,
+                    code="confirm_required",
+                )
     db.add_block(
         app_name=app_name,
         block_type=block_type,
@@ -534,6 +601,16 @@ def api_category_blocks_get():
 def api_category_blocks_create():
     data = get_json_object()
     category_name = require_text(data, "category_name")
+    if db.rules_cloud_managed():
+        raise cloud_managed_error()
+    if not data.get("confirm"):
+        current = get_frontmost_app_name()
+        if current and current not in PROTECTED_APPS and current in db.apps_in_category(category_name):
+            raise ApiError(
+                f"Blocking {category_name} will immediately close {current}, the app you're using now.",
+                status_code=409,
+                code="confirm_required",
+            )
     db.add_category_block(category_name)
     return jsonify({"ok": True}), 201
 
@@ -644,7 +721,11 @@ def api_cards_serve(filename):
 @app.route("/api/settings", methods=["GET"])
 @api_route
 def api_settings_get():
-    settings = {**DEFAULT_SETTINGS, **db.get_settings()}
+    settings = {
+        key: value
+        for key, value in {**DEFAULT_SETTINGS, **db.get_settings()}.items()
+        if key not in INTERNAL_SETTING_KEYS
+    }
     return jsonify(settings)
 
 
@@ -652,8 +733,9 @@ def api_settings_get():
 @api_route
 def api_settings_set():
     data = get_json_object()
-    for key, value in data.items():
-        db.set_setting(key, normalize_setting(key, value))
+    normalized = {key: normalize_setting(key, value) for key, value in data.items()}
+    for key, value in normalized.items():
+        db.set_setting(key, value)
     return jsonify({"ok": True})
 
 
@@ -686,7 +768,8 @@ def api_status():
             monitor_running = False
     else:
         monitor_running = _pid_file_monitor_running()
-    return jsonify({"monitor_running": monitor_running})
+    rules_source = "cloud" if db.rules_cloud_managed() else "local"
+    return jsonify({"monitor_running": monitor_running, "rules_source": rules_source})
 
 
 # ── Export API ───────────────────────────────────────────────────────

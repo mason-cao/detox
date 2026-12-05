@@ -3,24 +3,68 @@ Background monitor daemon that polls the frontmost application every 2 seconds,
 records usage data, detects pickups, enforces app blocks, and checks goals.
 """
 
+import fcntl
 import os
 import time
 import signal
 import subprocess
 import re
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from agent.config import (
+    BEDTIME_REMINDER_WINDOW_HOURS,
     DEFAULT_IDLE_TIMEOUT_MINUTES,
     MAX_IDLE_TIMEOUT_MINUTES,
+    MONITOR_LOCK_FILE,
     PID_FILE,
     POLL_INTERVAL,
     STALL_THRESHOLD_SECONDS,
 )
 from agent import database as db
+from agent import frontmost
 from agent.blocker import kill_app
 from agent.notifier import notify
+
+
+def acquire_singleton_lock(path=None):
+    """Take the exclusive monitor lock, or return None if another monitor holds it.
+
+    Both the ``./start.sh`` daemon and the menu-bar app record usage; two
+    at once would double-count every sample. The lock is an flock on
+    ``data/monitor.lock`` and is released when the holder exits. Keep the
+    returned file object alive for as long as monitoring should be owned.
+    """
+    handle = open(path or MONITOR_LOCK_FILE, "a+")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    handle.seek(0)
+    handle.truncate()
+    handle.write(str(os.getpid()))
+    handle.flush()
+    return handle
+
+
+def bedtime_reminder_start(goal, now_dt):
+    """Start of the bedtime window containing ``now_dt``, or None.
+
+    The window opens at the bedtime and lasts BEDTIME_REMINDER_WINDOW_HOURS,
+    wrapping past midnight, so a 00:30 bedtime no longer reads as "past your
+    bedtime" all afternoon and a 23:00 bedtime still applies at 00:15.
+    """
+    hour = goal.get("bedtime_hour")
+    if hour is None:
+        return None
+    minute = goal.get("bedtime_minute") or 0
+    start = now_dt.replace(hour=int(hour), minute=int(minute), second=0, microsecond=0)
+    if start > now_dt:
+        start -= timedelta(days=1)
+    if now_dt - start <= timedelta(hours=BEDTIME_REMINDER_WINDOW_HOURS):
+        return start
+    return None
 
 
 class Monitor:
@@ -30,11 +74,13 @@ class Monitor:
         self.session_start = None
         self.was_locked = True  # Assume starts locked
         self.daily_goal_notified = False
-        self.bedtime_notified = False
+        self.last_bedtime_reminder = None
         self.last_date = None
         self.idle_timeout_minutes = DEFAULT_IDLE_TIMEOUT_MINUTES
         self.last_poll_at = None
         self.permission_denied = False
+        self.frontmost_pid = None
+        self._kill_failures_logged = set()
 
     def refresh_tracking_settings(self):
         """Refresh monitor settings that can change while the daemon runs."""
@@ -74,34 +120,21 @@ class Monitor:
         return app_name
 
     def get_frontmost_app(self):
-        """Get the name of the frontmost application via osascript."""
-        try:
-            result = subprocess.run(
-                [
-                    "osascript",
-                    "-e",
-                    'tell application "System Events" to get name of first process whose frontmost is true',
-                ],
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            if result.returncode == 0 and result.stdout.strip():
-                self.permission_denied = False
-                return result.stdout.strip()
-            if "assistive access" in result.stderr.lower():
-                self.permission_denied = True
-        except (subprocess.TimeoutExpired, Exception):
-            pass
-        return None
+        """Name of the frontmost application; also records its PID."""
+        app, denied = frontmost.get_frontmost()
+        self.permission_denied = denied
+        self.frontmost_pid = app.pid if app else None
+        return app.name if app else None
+
+    def _close_session(self, now):
+        if self.current_app and self.session_start:
+            db.record_session(self.current_app, self.session_start, now)
+        self.current_app = None
+        self.session_start = None
 
     def handle_app_change(self, new_app, now):
         """Handle when the frontmost app changes."""
-        # Close previous session
-        if self.current_app and self.session_start:
-            db.record_session(self.current_app, self.session_start, now)
-
-        # Start new session
+        self._close_session(now)
         self.current_app = new_app
         self.session_start = now
 
@@ -112,21 +145,20 @@ class Monitor:
             self.was_locked = False
         elif not app_name:
             # Close session if screen locks
-            if self.current_app and self.session_start:
-                db.record_session(self.current_app, self.session_start, now)
-                self.current_app = None
-                self.session_start = None
+            self._close_session(now)
             self.was_locked = True
 
-    def check_blocks(self, app_name):
-        """Check if the current app should be blocked."""
-        if not app_name:
-            return
-        if db.is_app_blocked(app_name):
-            kill_app(app_name)
-            # Reset current app since we killed it
-            self.current_app = None
-            self.session_start = None
+    def check_blocks(self, app_name, now=None):
+        """Quit the app if a rule blocks it. Returns True when it was blocked."""
+        if not app_name or not db.is_app_blocked(app_name):
+            return False
+        self._close_session(now if now is not None else time.time())
+        if not kill_app(app_name, pid=self.frontmost_pid):
+            key = (app_name, datetime.now().strftime("%Y-%m-%d"))
+            if key not in self._kill_failures_logged:
+                self._kill_failures_logged.add(key)
+                print(f"[Monitor] {app_name} is blocked but could not be quit (no matching process)")
+        return True
 
     def check_goals(self, now):
         """Check daily goals and bedtime reminders."""
@@ -135,12 +167,12 @@ class Monitor:
         # Reset notifications on new day
         if today != self.last_date:
             self.daily_goal_notified = False
-            self.bedtime_notified = False
             self.last_date = today
+
+        goals = db.get_goals()
 
         # Daily total goal
         if not self.daily_goal_notified:
-            goals = db.get_goals()
             for goal in goals:
                 if goal["type"] == "daily_total" and goal["target_minutes"]:
                     total = db.get_daily_total(today)
@@ -153,33 +185,21 @@ class Monitor:
                             f"You've hit your {time_str} screen time goal. Consider taking a break!",
                         )
                         self.daily_goal_notified = True
+                        break
 
-        # Per-app goals
-        goals = db.get_goals()
-        for goal in goals:
-            if goal["type"] == "app_limit" and goal["app_name"] and goal["target_minutes"]:
-                app_total = db.get_app_total_today(goal["app_name"])
-                if app_total >= goal["target_minutes"]:
-                    # Notification handled by blocker, but we can also notify
-                    pass
-
-        # Bedtime
+        # Bedtime: once per bedtime window.
         current_time = datetime.fromtimestamp(now)
         for goal in goals:
-            if self.bedtime_notified:
+            if goal["type"] != "bedtime":
+                continue
+            window_start = bedtime_reminder_start(goal, current_time)
+            if window_start is not None and window_start != self.last_bedtime_reminder:
+                self.last_bedtime_reminder = window_start
+                notify(
+                    "Detox - Bedtime Reminder",
+                    "It's past your bedtime! Time to put the screen away and rest.",
+                )
                 break
-            if goal["type"] == "bedtime" and goal["bedtime_hour"] is not None:
-                bedtime_hour = goal["bedtime_hour"]
-                bedtime_minute = goal["bedtime_minute"] or 0
-                if (
-                    current_time.hour > bedtime_hour
-                    or (current_time.hour == bedtime_hour and current_time.minute >= bedtime_minute)
-                ):
-                    self.bedtime_notified = True
-                    notify(
-                        "Detox - Bedtime Reminder",
-                        "It's past your bedtime! Time to put the screen away and rest.",
-                    )
 
     def stop(self):
         """Signal the polling loop to exit on its next iteration."""
@@ -216,16 +236,12 @@ class Monitor:
                 # Check pickup
                 self.check_pickup(app_name, now)
 
-                if app_name:
-                    # Record raw usage
+                # Enforce blocks before recording, so a blocked app's last
+                # instant in front isn't counted as screen time.
+                if app_name and not self.check_blocks(app_name, now):
                     db.record_usage(app_name, now)
-
-                    # Check for app change
                     if app_name != self.current_app:
                         self.handle_app_change(app_name, now)
-
-                    # Check blocks
-                    self.check_blocks(app_name)
 
                 # Check goals every 30 seconds (15 polls)
                 goal_check_counter += 1
@@ -236,14 +252,16 @@ class Monitor:
                 self.last_poll_at = now
                 time.sleep(POLL_INTERVAL)
         finally:
-            if self.current_app and self.session_start:
-                db.record_session(self.current_app, self.session_start, time.time())
-                self.current_app = None
-                self.session_start = None
+            self._close_session(time.time())
 
 
 def run_cli():
-    """CLI entrypoint: PID file + signal handlers around ``Monitor.run``."""
+    """CLI entrypoint: singleton lock + PID file + signal handlers around ``Monitor.run``."""
+    lock = acquire_singleton_lock()
+    if lock is None:
+        print("[Monitor] Another Detox monitor is already running (menu-bar app or ./start.sh); exiting.")
+        return 1
+
     print(f"[Monitor] Starting (PID {os.getpid()})...")
 
     with open(PID_FILE, "w") as f:
@@ -263,11 +281,13 @@ def run_cli():
     finally:
         if os.path.exists(PID_FILE):
             os.remove(PID_FILE)
+        lock.close()
+    return 0
 
 
 def main():
     db.init_db()
-    run_cli()
+    raise SystemExit(run_cli())
 
 
 if __name__ == "__main__":

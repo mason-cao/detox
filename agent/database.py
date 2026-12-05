@@ -1,4 +1,3 @@
-import json
 import sqlite3
 import time
 import calendar
@@ -10,9 +9,9 @@ from agent.config import (
     DAILY_CAP_SUNLIGHT,
     DEFAULT_CATEGORIES,
     DEFAULT_SETTINGS,
-    FOCUS_MODE_RECOVERY_APPS,
     MARKET_CATALOG,
     POLL_INTERVAL,
+    PROTECTED_APPS,
     SESSION_GAP_THRESHOLD,
 )
 
@@ -32,7 +31,7 @@ def _cloud_authoritative():
     Phase 4: the cloud is the system of record for Sunlight, Starshards,
     inventory, and milestones once a device is paired. While unpaired this
     helper returns False so the existing local-only market keeps working
-    unchanged. Task 6 wires this up against the Keychain-stored JWT.
+    unchanged. Pairing state comes from the Keychain-stored device JWT.
     """
     try:
         from agent import cloud as agent_cloud  # type: ignore
@@ -129,18 +128,6 @@ def init_db():
                 value TEXT
             );
 
-            CREATE TABLE IF NOT EXISTS sync_queue (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                kind TEXT NOT NULL CHECK (kind IN ('app_usage', 'session', 'pickup')),
-                row_id INTEGER NOT NULL,
-                payload_json TEXT NOT NULL,
-                queued_at REAL NOT NULL,
-                UNIQUE (kind, row_id)
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_sync_queue_queued_at
-                ON sync_queue(queued_at);
-
             CREATE TABLE IF NOT EXISTS sync_state (
                 key TEXT PRIMARY KEY,
                 value TEXT
@@ -172,6 +159,14 @@ def init_db():
             );
 
             CREATE INDEX IF NOT EXISTS idx_rewards_awards_date ON rewards_awards(awarded_for_date);
+
+            -- Sunlight earned per finished day, frozen when the day closes so
+            -- later goal edits only change today and the future.
+            CREATE TABLE IF NOT EXISTS sunlight_days (
+                date TEXT PRIMARY KEY,
+                earned INTEGER NOT NULL,
+                finalized_at REAL NOT NULL
+            );
 
             CREATE TABLE IF NOT EXISTS cloud_app_blocks (
                 app_name TEXT PRIMARY KEY,
@@ -230,32 +225,27 @@ def init_db():
                 (key, value),
             )
 
+        dropped_queue_rows = _migrate_sync_queue_to_watermarks(conn)
+
+    if dropped_queue_rows:
+        # Reclaim the space the old per-sample outbox used.
+        vacuum = sqlite3.connect(DB_PATH, timeout=10, isolation_level=None)
+        try:
+            vacuum.execute("VACUUM")
+        finally:
+            vacuum.close()
+
 
 # ── Usage recording ──────────────────────────────────────────────────────
-
-def _enqueue_sync(conn, kind, row_id, payload, queued_at):
-    conn.execute(
-        "INSERT OR IGNORE INTO sync_queue "
-        "(kind, row_id, payload_json, queued_at) VALUES (?, ?, ?, ?)",
-        (kind, row_id, json.dumps(payload), queued_at),
-    )
-
 
 def record_usage(app_name, timestamp=None):
     if timestamp is None:
         timestamp = time.time()
     date = datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d")
     with get_db() as conn:
-        cur = conn.execute(
+        conn.execute(
             "INSERT INTO app_usage (app_name, timestamp, date) VALUES (?, ?, ?)",
             (app_name, timestamp, date),
-        )
-        _enqueue_sync(
-            conn,
-            "app_usage",
-            cur.lastrowid,
-            {"app_name": app_name, "timestamp": timestamp, "date": date},
-            timestamp,
         )
 
 
@@ -265,21 +255,9 @@ def record_session(app_name, start_time, end_time):
         return
     date = datetime.fromtimestamp(start_time).strftime("%Y-%m-%d")
     with get_db() as conn:
-        cur = conn.execute(
+        conn.execute(
             "INSERT INTO sessions (app_name, start_time, end_time, duration_seconds, date) VALUES (?, ?, ?, ?, ?)",
             (app_name, start_time, end_time, duration, date),
-        )
-        _enqueue_sync(
-            conn,
-            "session",
-            cur.lastrowid,
-            {
-                "app_name": app_name,
-                "start_time": start_time,
-                "end_time": end_time,
-                "date": date,
-            },
-            end_time,
         )
 
 
@@ -288,16 +266,140 @@ def record_pickup(timestamp=None):
         timestamp = time.time()
     date = datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d")
     with get_db() as conn:
-        cur = conn.execute(
+        conn.execute(
             "INSERT INTO pickups (timestamp, date) VALUES (?, ?)",
             (timestamp, date),
         )
-        _enqueue_sync(
-            conn,
-            "pickup",
-            cur.lastrowid,
-            {"timestamp": timestamp, "date": date},
-            timestamp,
+
+
+# ── Cloud sync watermarks ────────────────────────────────────────────────
+#
+# The agent syncs straight from the source tables: for each kind it keeps
+# the highest row id the cloud has accepted, and ships rows above it. This
+# replaced a per-sample outbox table that grew without bound while the Mac
+# was unpaired. Pairing later uploads history from the watermark (0 on a
+# fresh install); the api's ingest is idempotent, so a resend is harmless.
+
+SYNC_KINDS = ("session", "app_usage", "pickup")
+_SYNC_WATERMARK_KEYS = {
+    "session": "sync_watermark_session",
+    "app_usage": "sync_watermark_app_usage",
+    "pickup": "sync_watermark_pickup",
+}
+_SYNC_ROWS_SQL = {
+    "session": (
+        "SELECT id, app_name, start_time, end_time, date FROM sessions "
+        "WHERE id > ? ORDER BY id LIMIT ?"
+    ),
+    "app_usage": (
+        "SELECT id, app_name, timestamp, date FROM app_usage "
+        "WHERE id > ? ORDER BY id LIMIT ?"
+    ),
+    "pickup": (
+        "SELECT id, timestamp, date FROM pickups "
+        "WHERE id > ? ORDER BY id LIMIT ?"
+    ),
+}
+_SYNC_COUNT_SQL = {
+    "session": "SELECT COUNT(*) AS n FROM sessions WHERE id > ?",
+    "app_usage": "SELECT COUNT(*) AS n FROM app_usage WHERE id > ?",
+    "pickup": "SELECT COUNT(*) AS n FROM pickups WHERE id > ?",
+}
+_SYNC_MAX_ID_SQL = {
+    "session": "SELECT MAX(id) AS max_id FROM sessions",
+    "app_usage": "SELECT MAX(id) AS max_id FROM app_usage",
+    "pickup": "SELECT MAX(id) AS max_id FROM pickups",
+}
+
+
+def _migrate_sync_queue_to_watermarks(conn):
+    """One-time move from the old sync_queue outbox to watermarks.
+
+    Unpaired installs start from 0 so pairing later uploads full history.
+    Paired installs resume from the oldest row still queued, or from the
+    newest row when nothing was pending. Returns the number of queue rows
+    dropped (so the caller can VACUUM).
+    """
+    ready = conn.execute(
+        "SELECT 1 FROM sync_state WHERE key = 'sync_watermarks_ready'"
+    ).fetchone()
+    if ready:
+        return 0
+
+    has_queue = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_queue'"
+    ).fetchone() is not None
+    queued_min = {}
+    queued_rows = 0
+    if has_queue:
+        for row in conn.execute(
+            "SELECT kind, MIN(row_id) AS min_id, COUNT(*) AS n FROM sync_queue GROUP BY kind"
+        ).fetchall():
+            queued_min[row["kind"]] = int(row["min_id"])
+            queued_rows += int(row["n"])
+
+    paired = _cloud_authoritative()
+    for kind in SYNC_KINDS:
+        if not paired:
+            mark = 0
+        elif kind in queued_min:
+            mark = queued_min[kind] - 1
+        else:
+            mark = conn.execute(_SYNC_MAX_ID_SQL[kind]).fetchone()["max_id"] or 0
+        conn.execute(
+            "INSERT OR REPLACE INTO sync_state (key, value) VALUES (?, ?)",
+            (_SYNC_WATERMARK_KEYS[kind], str(int(mark))),
+        )
+
+    if has_queue:
+        conn.execute("DROP TABLE sync_queue")
+    conn.execute(
+        "INSERT OR REPLACE INTO sync_state (key, value) VALUES ('sync_watermarks_ready', '1')"
+    )
+    return queued_rows
+
+
+def get_sync_watermarks():
+    keys = tuple(_SYNC_WATERMARK_KEYS.values())
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT key, value FROM sync_state WHERE key IN (?, ?, ?)",
+            keys,
+        ).fetchall()
+    stored = {row["key"]: row["value"] for row in rows}
+    marks = {}
+    for kind, key in _SYNC_WATERMARK_KEYS.items():
+        try:
+            marks[kind] = int(stored.get(key) or 0)
+        except ValueError:
+            marks[kind] = 0
+    return marks
+
+
+def set_sync_watermarks(marks):
+    with get_db() as conn:
+        for kind, value in marks.items():
+            conn.execute(
+                "INSERT OR REPLACE INTO sync_state (key, value) VALUES (?, ?)",
+                (_SYNC_WATERMARK_KEYS[kind], str(int(value))),
+            )
+
+
+def unsynced_rows(kind, after_id, limit):
+    """Rows of ``kind`` with id above ``after_id``, oldest first."""
+    if limit <= 0:
+        return []
+    with get_db() as conn:
+        rows = conn.execute(_SYNC_ROWS_SQL[kind], (after_id, limit)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def unsynced_count(marks=None):
+    marks = marks or get_sync_watermarks()
+    with get_db() as conn:
+        return sum(
+            conn.execute(_SYNC_COUNT_SQL[kind], (marks.get(kind, 0),)).fetchone()["n"]
+            for kind in SYNC_KINDS
         )
 
 
@@ -546,16 +648,26 @@ def _usage_bounds(conn):
     return row["first_date"], row["last_date"]
 
 
-def _daily_usage_totals(conn):
-    rows = conn.execute(
-        f"""SELECT date, {USAGE_MINUTES_SQL} as minutes
-           FROM app_usage
-           GROUP BY date"""
-    ).fetchall()
+def _daily_usage_totals(conn, start=None, end=None):
+    if start is None:
+        rows = conn.execute(
+            f"""SELECT date, {USAGE_MINUTES_SQL} as minutes
+               FROM app_usage
+               GROUP BY date"""
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            f"""SELECT date, {USAGE_MINUTES_SQL} as minutes
+               FROM app_usage
+               WHERE date >= ? AND date <= ?
+               GROUP BY date""",
+            (start, end),
+        ).fetchall()
     return {r["date"]: float(r["minutes"] or 0) for r in rows}
 
 
-def _app_usage_totals(conn, app_names):
+def _app_usage_totals(conn, app_names, start, end):
+    app_names = list(app_names)
     if not app_names:
         return {}
     placeholders = ", ".join("?" for _ in app_names)
@@ -563,8 +675,9 @@ def _app_usage_totals(conn, app_names):
         f"""SELECT date, app_name, {USAGE_MINUTES_SQL} as minutes
            FROM app_usage
            WHERE app_name IN ({placeholders})
+             AND date >= ? AND date <= ?
            GROUP BY date, app_name""",
-        tuple(app_names),
+        (*app_names, start, end),
     ).fetchall()
     result = {}
     for row in rows:
@@ -584,26 +697,63 @@ def _sunlight_for_date(date, daily_goal, app_limits, daily_usage, app_usage):
     return min(earned, DAILY_CAP_SUNLIGHT)
 
 
+def _finalize_sunlight_days(conn, today, daily_goal, app_limits):
+    """Freeze Sunlight for every finished day not yet recorded.
+
+    Each day is scored once, with the goals active when it gets finalized
+    (normally the next time the balance is read). Editing goals afterwards
+    no longer rewrites history, so raising a goal can't mint past Sunlight
+    and deleting one can't claw it back.
+    """
+    yesterday = (_date_from_str(today) - timedelta(days=1)).strftime("%Y-%m-%d")
+    last = conn.execute(
+        "SELECT MAX(date) AS last_date FROM sunlight_days"
+    ).fetchone()["last_date"]
+    if last:
+        start = (_date_from_str(last) + timedelta(days=1)).strftime("%Y-%m-%d")
+    else:
+        start, _ = _usage_bounds(conn)
+        if not start:
+            return
+    if start > yesterday:
+        return
+
+    daily_usage = _daily_usage_totals(conn, start, yesterday)
+    app_usage = _app_usage_totals(conn, app_limits.keys(), start, yesterday)
+    now = time.time()
+    conn.executemany(
+        "INSERT OR IGNORE INTO sunlight_days (date, earned, finalized_at) VALUES (?, ?, ?)",
+        [
+            (
+                date,
+                _sunlight_for_date(date, daily_goal, app_limits, daily_usage, app_usage),
+                now,
+            )
+            for date in _date_range(start, yesterday)
+        ],
+    )
+
+
 def _sunlight_earnings(conn):
+    """Return (earned today, lifetime earned) in Sunlight."""
+    today = _today_str()
     daily_goal = _get_active_daily_total_goal(conn)
     app_limits = _get_active_app_limits(conn)
-    if daily_goal is None and not app_limits:
-        return 0, 0
+    _finalize_sunlight_days(conn, today, daily_goal, app_limits)
 
-    today = _today_str()
-    first_usage_date, _ = _usage_bounds(conn)
-    start_date = first_usage_date or today
-    if start_date > today:
-        start_date = today
+    finalized = conn.execute(
+        "SELECT COALESCE(SUM(earned), 0) AS total FROM sunlight_days WHERE date < ?",
+        (today,),
+    ).fetchone()["total"]
 
-    daily_usage = _daily_usage_totals(conn)
-    app_usage = _app_usage_totals(conn, app_limits.keys())
-    earned_by_day = [
-        _sunlight_for_date(date, daily_goal, app_limits, daily_usage, app_usage)
-        for date in _date_range(start_date, today)
-    ]
-    sunlight_today = _sunlight_for_date(today, daily_goal, app_limits, daily_usage, app_usage)
-    return sunlight_today, sum(earned_by_day)
+    sunlight_today = 0
+    if daily_goal is not None or app_limits:
+        daily_usage = _daily_usage_totals(conn, today, today)
+        app_usage = _app_usage_totals(conn, app_limits.keys(), today, today)
+        sunlight_today = _sunlight_for_date(
+            today, daily_goal, app_limits, daily_usage, app_usage
+        )
+    return sunlight_today, int(finalized) + sunlight_today
 
 
 def _ledger_totals(conn):
@@ -836,6 +986,9 @@ def buy_market_item(item_key):
         raise RewardError("unknown_item")
 
     with get_db() as conn:
+        # Take the write lock up front so two quick clicks can't both pass
+        # the ownership and balance checks.
+        conn.execute("BEGIN IMMEDIATE")
         if _unrefunded_spend_for_item(conn, item_key):
             raise RewardError("already_owned")
 
@@ -896,6 +1049,7 @@ def refund_market_item(spend_id):
         raise RewardError("cloud_managed")
 
     with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         spend = conn.execute(
             """SELECT id, item_key, currency, amount, created_at
                FROM rewards_ledger
@@ -996,16 +1150,71 @@ def get_app_total_today(app_name):
     return get_app_total(app_name, today)
 
 
+# ── Rule sources ─────────────────────────────────────────────────────────
+#
+# Unpaired, the dashboard edits and the blocker enforces the local tables.
+# Once paired *and* the first rules pull has landed, blocks, category
+# blocks and goals come from the cloud_* mirrors instead and the local
+# dashboard treats them as read-only. Focus Mode (whitelist_mode plus its
+# allowlist) stays a local, per-Mac control in both cases.
+#
+# Table names below are fixed constants, never user input.
+
+_LOCAL_TABLES = {
+    "blocks": "app_blocks",
+    "category_blocks": "category_blocks",
+    "goals": "goals",
+    "settings": "settings",
+}
+_CLOUD_TABLES = {
+    "blocks": "cloud_app_blocks",
+    "category_blocks": "cloud_category_blocks",
+    "goals": "cloud_goals",
+    "settings": "cloud_settings",
+}
+
+
+class RulesManagedError(Exception):
+    """Raised when a local rule write is attempted while the cloud owns rules."""
+
+
+def _rules_managed(conn):
+    if not _cloud_authoritative():
+        return False
+    row = conn.execute(
+        "SELECT 1 FROM sync_state WHERE key = 'rules_pulled_at'"
+    ).fetchone()
+    return row is not None
+
+
+def rules_cloud_managed():
+    """True when blocks, category blocks and goals come from the cloud."""
+    with get_db() as conn:
+        return _rules_managed(conn)
+
+
+def _rule_tables(conn):
+    return _CLOUD_TABLES if _rules_managed(conn) else _LOCAL_TABLES
+
+
+def _require_local_rules(conn):
+    if _rules_managed(conn):
+        raise RulesManagedError()
+
+
 # ── Goals ────────────────────────────────────────────────────────────────
 
 def get_goals():
+    """Active goals from whichever source currently owns rules."""
     with get_db() as conn:
-        rows = conn.execute("SELECT * FROM goals WHERE active = 1").fetchall()
+        table = _rule_tables(conn)["goals"]
+        rows = conn.execute(f"SELECT * FROM {table} WHERE active = 1").fetchall()
         return [dict(r) for r in rows]
 
 
 def create_goal(goal_type, target_minutes=None, app_name=None, bedtime_hour=None, bedtime_minute=None):
     with get_db() as conn:
+        _require_local_rules(conn)
         if goal_type == "daily_total":
             conn.execute(
                 "UPDATE goals SET active = 0 WHERE active = 1 AND type = 'daily_total'"
@@ -1029,19 +1238,32 @@ def create_goal(goal_type, target_minutes=None, app_name=None, bedtime_hour=None
 
 def delete_goal(goal_id):
     with get_db() as conn:
+        _require_local_rules(conn)
         conn.execute("UPDATE goals SET active = 0 WHERE id = ?", (goal_id,))
 
 
 # ── Blocks ───────────────────────────────────────────────────────────────
 
 def get_blocks():
+    """Effective blocks: cloud blocks when paired, plus the local Focus Mode allowlist."""
     with get_db() as conn:
-        rows = conn.execute("SELECT * FROM app_blocks").fetchall()
-        return [dict(r) for r in rows]
+        if not _rules_managed(conn):
+            rows = conn.execute("SELECT * FROM app_blocks").fetchall()
+            return [dict(r) for r in rows]
+        blocks = [dict(r) for r in conn.execute("SELECT * FROM cloud_app_blocks").fetchall()]
+        seen = {b["app_name"] for b in blocks}
+        for row in conn.execute(
+            "SELECT * FROM app_blocks WHERE block_type = 'whitelisted'"
+        ).fetchall():
+            if row["app_name"] not in seen:
+                blocks.append(dict(row))
+        return blocks
 
 
 def add_block(app_name, block_type="blocked", daily_limit_minutes=None):
     with get_db() as conn:
+        if block_type != "whitelisted":
+            _require_local_rules(conn)
         conn.execute(
             "INSERT OR REPLACE INTO app_blocks (app_name, block_type, daily_limit_minutes) VALUES (?, ?, ?)",
             (app_name, block_type, daily_limit_minutes),
@@ -1050,22 +1272,38 @@ def add_block(app_name, block_type="blocked", daily_limit_minutes=None):
 
 def remove_block(app_name):
     with get_db() as conn:
+        if _rules_managed(conn):
+            # Only the local Focus Mode allowlist is editable while paired.
+            local = conn.execute(
+                "SELECT block_type FROM app_blocks WHERE app_name = ?", (app_name,)
+            ).fetchone()
+            if not local or local["block_type"] != "whitelisted":
+                raise RulesManagedError()
         conn.execute("DELETE FROM app_blocks WHERE app_name = ?", (app_name,))
 
 
 def get_category_blocks():
     with get_db() as conn:
-        rows = conn.execute(
-            """SELECT id, category_name, active
-               FROM category_blocks
-               WHERE active = 1
-               ORDER BY category_name"""
-        ).fetchall()
+        if _rules_managed(conn):
+            rows = conn.execute(
+                """SELECT NULL AS id, category_name, active
+                   FROM cloud_category_blocks
+                   WHERE active = 1
+                   ORDER BY category_name"""
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """SELECT id, category_name, active
+                   FROM category_blocks
+                   WHERE active = 1
+                   ORDER BY category_name"""
+            ).fetchall()
         return [dict(r) for r in rows]
 
 
 def add_category_block(category_name):
     with get_db() as conn:
+        _require_local_rules(conn)
         conn.execute(
             """INSERT INTO category_blocks (category_name, active)
                VALUES (?, 1)
@@ -1076,10 +1314,50 @@ def add_category_block(category_name):
 
 def remove_category_block(category_name):
     with get_db() as conn:
+        _require_local_rules(conn)
         conn.execute(
             "UPDATE category_blocks SET active = 0 WHERE category_name = ?",
             (category_name,),
         )
+
+
+def get_local_rules_for_import():
+    """The local rule set, shaped for ``POST /v1/rules/import`` at pairing.
+
+    Focus Mode state and its allowlist stay on the Mac, so only real blocks,
+    active category blocks, active goals and the portable settings go up.
+    """
+    with get_db() as conn:
+        blocks = [
+            dict(r) for r in conn.execute(
+                """SELECT app_name, block_type, daily_limit_minutes
+                   FROM app_blocks WHERE block_type = 'blocked'"""
+            ).fetchall()
+        ]
+        category_blocks = [
+            {"category_name": r["category_name"]}
+            for r in conn.execute(
+                "SELECT category_name FROM category_blocks WHERE active = 1"
+            ).fetchall()
+        ]
+        goals = [
+            dict(r) for r in conn.execute(
+                """SELECT type, target_minutes, app_name, bedtime_hour, bedtime_minute
+                   FROM goals WHERE active = 1"""
+            ).fetchall()
+        ]
+        settings = {
+            r["key"]: r["value"]
+            for r in conn.execute(
+                "SELECT key, value FROM settings WHERE key IN ('idle_timeout_minutes', 'ghost_mode')"
+            ).fetchall()
+        }
+    return {
+        "blocks": blocks,
+        "category_blocks": category_blocks,
+        "goals": goals,
+        "settings": settings,
+    }
 
 
 def replace_rules_mirror(payload):
@@ -1160,87 +1438,39 @@ def clear_rules_mirror():
         )
 
 
-def _is_app_blocked_from_mirror(app_name):
-    with get_db() as conn:
-        today_usage_value = None
-
-        def today_usage():
-            nonlocal today_usage_value
-            if today_usage_value is None:
-                today = datetime.now().strftime("%Y-%m-%d")
-                row = conn.execute(
-                    f"SELECT {USAGE_MINUTES_SQL} as minutes FROM app_usage WHERE app_name = ? AND date = ?",
-                    (app_name, today),
-                ).fetchone()
-                today_usage_value = round(row["minutes"], 1) if row else 0
-            return today_usage_value
-
-        def over_goal_limit():
-            goal_limit = conn.execute(
-                """SELECT target_minutes FROM cloud_goals
-                   WHERE active = 1
-                     AND type = 'app_limit'
-                     AND app_name = ?
-                     AND target_minutes IS NOT NULL
-                   ORDER BY target_minutes ASC
-                   LIMIT 1""",
-                (app_name,),
-            ).fetchone()
-            return bool(
-                goal_limit
-                and today_usage() >= goal_limit["target_minutes"]
-            )
-
-        whitelist_mode = conn.execute(
-            "SELECT value FROM cloud_settings WHERE key = 'whitelist_mode'"
-        ).fetchone()
-        if whitelist_mode and whitelist_mode["value"] == "1":
-            if app_name in FOCUS_MODE_RECOVERY_APPS:
-                return False
-            whitelisted = conn.execute(
-                "SELECT 1 FROM cloud_app_blocks WHERE app_name = ? AND block_type = 'whitelisted'",
-                (app_name,),
-            ).fetchone()
-            return whitelisted is None
-
-        block = conn.execute(
-            "SELECT * FROM cloud_app_blocks WHERE app_name = ?", (app_name,)
-        ).fetchone()
-        if block:
-            if block["block_type"] == "whitelisted":
-                return False
-            if block["daily_limit_minutes"] is not None:
-                return today_usage() >= block["daily_limit_minutes"] or over_goal_limit()
-            return True
-
-        if over_goal_limit():
-            return True
-
-        cat = conn.execute(
-            "SELECT category FROM app_categories WHERE app_name = ?", (app_name,)
-        ).fetchone()
-        if cat:
-            cat_block = conn.execute(
-                "SELECT 1 FROM cloud_category_blocks WHERE category_name = ? AND active = 1",
-                (cat["category"],),
-            ).fetchone()
-            if cat_block:
-                return True
-
-        return False
+def _setting_enabled(conn, table, key):
+    row = conn.execute(f"SELECT value FROM {table} WHERE key = ?", (key,)).fetchone()
+    return bool(row) and row["value"] == "1"
 
 
 def is_app_blocked(app_name):
     """Check if an app should be blocked right now.
 
-    Routes to the cloud_* mirror tables once the device is paired so the
-    blocker enforces whatever the rules puller most recently fetched. While
-    unpaired, falls through to the local user-facing tables as before.
+    Protected apps (recovery tools and macOS itself) are never blocked.
+    Focus Mode is on when either the local setting or, while paired, the
+    cloud setting says so; its allowlist is the union of both. Everything
+    else reads the current rule source (see ``_rules_managed``).
     """
-    if _cloud_authoritative():
-        return _is_app_blocked_from_mirror(app_name)
+    if not app_name or app_name in PROTECTED_APPS:
+        return False
 
     with get_db() as conn:
+        managed = _rules_managed(conn)
+        tables = _CLOUD_TABLES if managed else _LOCAL_TABLES
+
+        focus_mode = _setting_enabled(conn, "settings", "whitelist_mode") or (
+            managed and _setting_enabled(conn, "cloud_settings", "whitelist_mode")
+        )
+        if focus_mode:
+            for table in ("app_blocks", "cloud_app_blocks") if managed else ("app_blocks",):
+                allowed = conn.execute(
+                    f"SELECT 1 FROM {table} WHERE app_name = ? AND block_type = 'whitelisted'",
+                    (app_name,),
+                ).fetchone()
+                if allowed:
+                    return False
+            return True
+
         today_usage_value = None
 
         def today_usage():
@@ -1256,7 +1486,7 @@ def is_app_blocked(app_name):
 
         def over_goal_limit():
             goal_limit = conn.execute(
-                """SELECT target_minutes FROM goals
+                f"""SELECT target_minutes FROM {tables["goals"]}
                    WHERE active = 1
                      AND type = 'app_limit'
                      AND app_name = ?
@@ -1270,47 +1500,39 @@ def is_app_blocked(app_name):
                 and today_usage() >= goal_limit["target_minutes"]
             )
 
-        # Check whitelist mode
-        whitelist_mode = conn.execute(
-            "SELECT value FROM settings WHERE key = 'whitelist_mode'"
-        ).fetchone()
-        if whitelist_mode and whitelist_mode["value"] == "1":
-            if app_name in FOCUS_MODE_RECOVERY_APPS:
-                return False
-            whitelisted = conn.execute(
-                "SELECT 1 FROM app_blocks WHERE app_name = ? AND block_type = 'whitelisted'",
-                (app_name,),
-            ).fetchone()
-            return whitelisted is None
-
         block = conn.execute(
-            "SELECT * FROM app_blocks WHERE app_name = ?", (app_name,)
+            f"SELECT * FROM {tables['blocks']} WHERE app_name = ?", (app_name,)
         ).fetchone()
         if block:
             if block["block_type"] == "whitelisted":
                 return False
-
             if block["daily_limit_minutes"] is not None:
                 return today_usage() >= block["daily_limit_minutes"] or over_goal_limit()
-
             return True
 
         if over_goal_limit():
             return True
 
-        # Check category block
         cat = conn.execute(
             "SELECT category FROM app_categories WHERE app_name = ?", (app_name,)
         ).fetchone()
         if cat:
             cat_block = conn.execute(
-                "SELECT 1 FROM category_blocks WHERE category_name = ? AND active = 1",
+                f"SELECT 1 FROM {tables['category_blocks']} WHERE category_name = ? AND active = 1",
                 (cat["category"],),
             ).fetchone()
             if cat_block:
                 return True
 
         return False
+
+
+def apps_in_category(category_name):
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT app_name FROM app_categories WHERE category = ?", (category_name,)
+        ).fetchall()
+        return {r["app_name"] for r in rows}
 
 
 # ── Categories ───────────────────────────────────────────────────────────
@@ -1346,9 +1568,9 @@ def get_export_data(start_date, end_date):
         return [dict(r) for r in rows]
 
 
-# Tables included in a full export / wiped on delete. Excludes sync_queue,
-# sync_state, and the cloud_* mirrors — those are derived state that init_db
-# rebuilds on next launch, and shipping the queue would leak unsent rows.
+# Tables included in a full export / wiped on delete. Excludes sync_state
+# and the cloud_* mirrors, which are derived state that init_db or the rules
+# puller rebuilds.
 _EXPORTABLE_TABLES = (
     "app_usage",
     "sessions",
@@ -1360,6 +1582,7 @@ _EXPORTABLE_TABLES = (
     "settings",
     "rewards_ledger",
     "rewards_awards",
+    "sunlight_days",
 )
 
 
@@ -1367,8 +1590,8 @@ def export_all():
     """Return every user-owned row in the local DB, keyed by table.
 
     Includes settings (so Ghost Mode salt and other prefs round-trip), but
-    excludes the sync queue, sync state, and cloud_* mirrors. The shape is
-    a JSON-friendly dict of lists, ordered for diff-stability.
+    excludes sync state and the cloud_* mirrors. The shape is a
+    JSON-friendly dict of lists, ordered for diff-stability.
     """
     out = {"version": 1, "tables": {}}
     with get_db() as conn:
@@ -1382,8 +1605,8 @@ def delete_all_data():
     """Wipe every user-owned row, then re-seed the defaults init_db creates.
 
     Called by ``/api/data/delete``. Truncates the same tables that
-    ``export_all`` covers plus the sync queue and cloud mirrors so there's
-    nothing pending or stale after the wipe. The agent's ``device_id`` in
+    ``export_all`` covers plus the cloud mirrors so there's nothing stale
+    after the wipe. The agent's ``device_id`` in
     sync_state is preserved so a paired user does not have to re-pair
     after a local reset; tearing down the pairing itself is a separate
     flow (sign out + delete on the cloud).
@@ -1391,7 +1614,6 @@ def delete_all_data():
     with get_db() as conn:
         for table in _EXPORTABLE_TABLES:
             conn.execute(f"DELETE FROM {table}")
-        conn.execute("DELETE FROM sync_queue")
         conn.execute("DELETE FROM cloud_app_blocks")
         conn.execute("DELETE FROM cloud_category_blocks")
         conn.execute("DELETE FROM cloud_goals")

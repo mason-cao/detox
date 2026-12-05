@@ -275,4 +275,31 @@ def generate_card(date):
     filename = f"detox-card-{date}-{int(time.time())}.png"
     filepath = os.path.join(CARDS_DIR, filename)
     img.save(filepath, "PNG", quality=95)
+    prune_cards(keep=filename)
     return filename
+
+
+MAX_SAVED_CARDS = 20
+
+
+def prune_cards(keep=None, limit=MAX_SAVED_CARDS):
+    """Delete all but the newest ``limit`` generated cards."""
+    try:
+        names = [
+            name for name in os.listdir(CARDS_DIR)
+            if name.startswith("detox-card-") and name.endswith(".png")
+        ]
+    except OSError:
+        return
+    paths = sorted(
+        (os.path.join(CARDS_DIR, name) for name in names),
+        key=lambda path: os.path.getmtime(path),
+        reverse=True,
+    )
+    for path in paths[limit:]:
+        if keep and os.path.basename(path) == keep:
+            continue
+        try:
+            os.remove(path)
+        except OSError:
+            pass

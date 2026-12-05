@@ -92,3 +92,24 @@ def test_local_db_keeps_real_names_under_ghost_mode(tmp_path, monkeypatch):
     apps = database.get_all_apps()
     names = {row["app_name"] for row in apps}
     assert "Slack" in names
+
+
+def test_ghost_mode_is_on_if_either_side_enables_it(tmp_path, monkeypatch):
+    from agent import cloud, config, database, privacy
+
+    db_path = tmp_path / "screentime.db"
+    monkeypatch.setattr(config, "DB_PATH", str(db_path))
+    monkeypatch.setattr(database, "DB_PATH", str(db_path))
+    monkeypatch.setattr(cloud, "is_paired", lambda: True)
+    database.init_db()
+
+    database.set_setting("ghost_mode", "1")
+    database.replace_rules_mirror({"settings": {"ghost_mode": "0"}})
+    assert privacy.is_enabled() is True
+
+    database.set_setting("ghost_mode", "0")
+    database.replace_rules_mirror({"settings": {"ghost_mode": "1"}})
+    assert privacy.is_enabled() is True
+
+    database.replace_rules_mirror({"settings": {"ghost_mode": "0"}})
+    assert privacy.is_enabled() is False

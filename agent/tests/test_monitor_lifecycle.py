@@ -43,7 +43,7 @@ def _patch_monitor_runtime(monkeypatch):
     monkeypatch.setattr(monitor, "POLL_INTERVAL", 0.01)
     monkeypatch.setattr(monitor.Monitor, "get_frontmost_app", lambda _self: "Code")
     monkeypatch.setattr(monitor.Monitor, "get_idle_seconds", lambda _self: 0)
-    monkeypatch.setattr(monitor, "kill_app", lambda _app_name: None)
+    monkeypatch.setattr(monitor, "kill_app", lambda _app_name, pid=None: None)
     return monitor, fake_db
 
 
