@@ -11,6 +11,10 @@ The rollup mirrors the algorithm that lived in ``agent/database.py``:
   ``daily_total`` goal.
 * 1 ☀ for every minute an app stayed under its active ``app_limit`` goal.
 * Daily cap of ``DAILY_CAP_SUNLIGHT`` per date (spec §3.3).
+* Days are the user's local days (see ``services.timezones``). A finished
+  day's Sunlight is frozen into ``sunlight_days`` once, so later goal edits
+  only affect today and the future. A day is only frozen once newer usage
+  has arrived, so a Mac that was offline isn't scored on missing data.
 * Streak-day, clean-week, and milestone awards land in ``milestones`` —
   the Hall of Honor — with one ✦ each (more for named milestones).
 
@@ -22,6 +26,7 @@ succeed on the same balance.
 from __future__ import annotations
 
 import calendar
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Iterable
@@ -32,9 +37,14 @@ from sqlalchemy.orm import Session
 from agent.config import DAILY_CAP_SUNLIGHT, MARKET_CATALOG, POLL_INTERVAL
 
 from ..errors import ApiError
+from .timezones import user_today
 
 
 REFUND_FULL_WINDOW_SECONDS: int = 24 * 60 * 60
+_UUID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    re.IGNORECASE,
+)
 MILESTONE_AWARDS: dict[int, tuple[str, int]] = {
     7: ("first_7_streak", 1),
     14: ("first_14_streak", 2),
@@ -81,8 +91,8 @@ def market_catalog() -> list[dict]:
 # ── Sunlight rollup (ports agent/database.py) ────────────────────────────
 
 
-def _today() -> str:
-    return datetime.now(tz=timezone.utc).strftime("%Y-%m-%d")
+def _shift(day: str, days: int) -> str:
+    return (datetime.strptime(day, "%Y-%m-%d") + timedelta(days=days)).strftime("%Y-%m-%d")
 
 
 def _date_range(start: str, end: str) -> Iterable[str]:
@@ -120,19 +130,31 @@ def _active_app_limits(session: Session, *, user_id: str) -> dict[str, int]:
     return {row[0]: int(row[1]) for row in rows}
 
 
-def _daily_usage_totals(session: Session, *, user_id: str) -> dict[str, float]:
+def _daily_usage_totals(
+    session: Session,
+    *,
+    user_id: str,
+    start: str = "0000-00-00",
+    end: str = "9999-99-99",
+) -> dict[str, float]:
     rows = session.execute(
         text(
             f"SELECT date, {USAGE_MINUTES_EXPR} AS minutes "
-            "FROM app_usage WHERE user_id = :user_id GROUP BY date"
+            "FROM app_usage WHERE user_id = :user_id "
+            "AND date >= :start AND date <= :end GROUP BY date"
         ),
-        {"user_id": user_id},
+        {"user_id": user_id, "start": start, "end": end},
     ).all()
     return {row[0]: float(row[1] or 0) for row in rows}
 
 
 def _app_usage_totals(
-    session: Session, *, user_id: str, app_names: Iterable[str]
+    session: Session,
+    *,
+    user_id: str,
+    app_names: Iterable[str],
+    start: str = "0000-00-00",
+    end: str = "9999-99-99",
 ) -> dict[str, dict[str, float]]:
     names = list(app_names)
     if not names:
@@ -141,9 +163,10 @@ def _app_usage_totals(
         text(
             f"SELECT date, app_name, {USAGE_MINUTES_EXPR} AS minutes "
             "FROM app_usage WHERE user_id = :user_id AND app_name = ANY(:names) "
+            "AND date >= :start AND date <= :end "
             "GROUP BY date, app_name"
         ),
-        {"user_id": user_id, "names": names},
+        {"user_id": user_id, "names": names, "start": start, "end": end},
     ).all()
     out: dict[str, dict[str, float]] = {}
     for row in rows:
@@ -178,30 +201,94 @@ def _sunlight_for_date(
     return min(earned, DAILY_CAP_SUNLIGHT)
 
 
+def _last_complete_day(session: Session, *, user_id: str, today: str) -> str | None:
+    """Latest day whose usage can be treated as complete.
+
+    That's yesterday, but never a day at or after the newest usage the
+    agent has delivered: until newer rows arrive, the device may simply
+    not have synced yet.
+    """
+    _first, last_usage_date = _usage_bounds(session, user_id=user_id)
+    if not last_usage_date:
+        return None
+    return min(_shift(today, -1), _shift(last_usage_date, -1))
+
+
+def _finalize_sunlight_days(
+    session: Session,
+    *,
+    user_id: str,
+    today: str,
+    daily_goal: int | None,
+    app_limits: dict[str, int],
+) -> None:
+    through = _last_complete_day(session, user_id=user_id, today=today)
+    if through is None:
+        return
+    last = session.execute(
+        text("SELECT MAX(date) FROM sunlight_days WHERE user_id = :uid"),
+        {"uid": user_id},
+    ).scalar()
+    if last:
+        start = _shift(last, 1)
+    else:
+        start, _ = _usage_bounds(session, user_id=user_id)
+    if not start or start > through:
+        return
+
+    daily_usage = _daily_usage_totals(session, user_id=user_id, start=start, end=through)
+    app_usage = _app_usage_totals(
+        session, user_id=user_id, app_names=app_limits.keys(), start=start, end=through
+    )
+    session.execute(
+        text(
+            "INSERT INTO sunlight_days (user_id, date, earned) "
+            "VALUES (:uid, :date, :earned) ON CONFLICT DO NOTHING"
+        ),
+        [
+            {
+                "uid": user_id,
+                "date": day,
+                "earned": _sunlight_for_date(day, daily_goal, app_limits, daily_usage, app_usage),
+            }
+            for day in _date_range(start, through)
+        ],
+    )
+
+
 def _sunlight_earnings(session: Session, *, user_id: str) -> tuple[int, int]:
+    """Return (earned today, lifetime earned) in Sunlight."""
+    today = user_today(session, user_id=user_id)
     daily_goal = _active_daily_total_goal(session, user_id=user_id)
     app_limits = _active_app_limits(session, user_id=user_id)
+    _finalize_sunlight_days(
+        session, user_id=user_id, today=today, daily_goal=daily_goal, app_limits=app_limits
+    )
+
+    frozen = session.execute(
+        text("SELECT COALESCE(SUM(earned), 0), MAX(date) FROM sunlight_days WHERE user_id = :uid"),
+        {"uid": user_id},
+    ).first()
+    frozen_total = int(frozen[0] or 0)
+    frozen_through = frozen[1]
+
     if daily_goal is None and not app_limits:
-        return 0, 0
+        return 0, frozen_total
 
-    today = _today()
-    first_usage_date, _ = _usage_bounds(session, user_id=user_id)
-    start = first_usage_date or today
-    if start > today:
-        start = today
-
-    daily_usage = _daily_usage_totals(session, user_id=user_id)
+    # Days after the last frozen one are still live: today, plus any recent
+    # day whose usage may still be syncing.
+    first_usage, _ = _usage_bounds(session, user_id=user_id)
+    live_start = _shift(frozen_through, 1) if frozen_through else (first_usage or today)
+    live_start = min(live_start, today)
+    daily_usage = _daily_usage_totals(session, user_id=user_id, start=live_start, end=today)
     app_usage = _app_usage_totals(
-        session, user_id=user_id, app_names=app_limits.keys()
+        session, user_id=user_id, app_names=app_limits.keys(), start=live_start, end=today
     )
-    earned_total = sum(
-        _sunlight_for_date(day, daily_goal, app_limits, daily_usage, app_usage)
-        for day in _date_range(start, today)
-    )
-    today_earned = _sunlight_for_date(
-        today, daily_goal, app_limits, daily_usage, app_usage
-    )
-    return today_earned, earned_total
+    live = {
+        day: _sunlight_for_date(day, daily_goal, app_limits, daily_usage, app_usage)
+        for day in _date_range(live_start, today)
+    }
+    return live[today], frozen_total + sum(live.values())
 
 
 # ── Streaks + milestones ─────────────────────────────────────────────────
@@ -279,12 +366,13 @@ def run_milestone_rollup(session: Session, *, user_id: str) -> int:
     on the same data writes zero rows because every milestone has a unique
     ``(user_id, kind, detail, awarded_for_date)`` constraint.
     """
-    yesterday = (datetime.now(tz=timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
+    today = user_today(session, user_id=user_id)
     daily_goal = _active_daily_total_goal(session, user_id=user_id)
     if daily_goal is None:
         return 0
     first_usage_date, _ = _usage_bounds(session, user_id=user_id)
-    if not first_usage_date:
+    yesterday = _last_complete_day(session, user_id=user_id, today=today)
+    if not first_usage_date or yesterday is None:
         return 0
     if first_usage_date > yesterday:
         return 0
@@ -418,7 +506,7 @@ def recompute_balances(session: Session, *, user_id: str) -> Balance:
         + ledger[("refund", "starshard")],
     )
 
-    today = _today()
+    today = user_today(session, user_id=user_id)
     session.execute(
         text(
             "INSERT INTO rewards_balances "
@@ -551,6 +639,9 @@ def refund_inventory(
     user_id: str,
     inventory_id: str,
 ) -> Balance:
+    if not _UUID_RE.match(inventory_id or ""):
+        raise RewardError("unknown_inventory", status_code=404)
+
     _lock_balance_row(session, user_id=user_id)
 
     row = session.execute(

@@ -14,7 +14,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
-from ..auth import resolve_user_id
+from ..auth import require_user_jwt, resolve_user_id
 from ..db import db_session
 from ..errors import ApiError
 from ..services import rewards as rewards_service
@@ -24,6 +24,7 @@ router = APIRouter(prefix="/v1", tags=["rewards"])
 
 
 def _require_any_user(request: Request) -> str:
+    """User or device token. Only the read-only balance route uses this."""
     user_id = resolve_user_id(request)
     if not user_id:
         raise ApiError("authentication required", status_code=401)
@@ -43,7 +44,7 @@ async def get_balances(
 @router.post("/rewards/spend", summary="Buy a market item")
 async def post_spend(
     request: Request,
-    user_id: str = Depends(_require_any_user),
+    user_id: str = Depends(require_user_jwt),
     session: Session = Depends(db_session),
 ) -> dict:
     try:
@@ -62,7 +63,7 @@ async def post_spend(
 @router.post("/rewards/refund", summary="Refund a previously bought item")
 async def post_refund(
     request: Request,
-    user_id: str = Depends(_require_any_user),
+    user_id: str = Depends(require_user_jwt),
     session: Session = Depends(db_session),
 ) -> dict:
     try:
@@ -80,7 +81,7 @@ async def post_refund(
 
 @router.get("/rewards/inventory", summary="Items currently owned by the user")
 async def get_inventory(
-    user_id: str = Depends(_require_any_user),
+    user_id: str = Depends(require_user_jwt),
     session: Session = Depends(db_session),
 ) -> list[dict]:
     return rewards_service.list_inventory(session, user_id=user_id)
@@ -93,7 +94,7 @@ async def get_catalog() -> list[dict]:
 
 @router.get("/milestones", summary="Hall of Honor — milestones in reverse order")
 async def get_milestones(
-    user_id: str = Depends(_require_any_user),
+    user_id: str = Depends(require_user_jwt),
     session: Session = Depends(db_session),
 ) -> list[dict]:
     return rewards_service.list_milestones(session, user_id=user_id)

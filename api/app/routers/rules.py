@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from ..auth import require_device_jwt
 from ..db import db_session
 from ..device_auth import DeviceIdentity
+from ..errors import ApiError
 from ..redis_client import cache_get, cache_set, get_redis
 from ..services import rules as rules_service
 
@@ -45,3 +46,20 @@ async def get_rules(
 
     body = {"etag": etag, **payload}
     return JSONResponse(body, headers={"ETag": etag})
+
+
+@router.post("/rules/import", summary="Merge a newly paired Mac's local rules")
+async def import_rules(
+    request: Request,
+    identity: DeviceIdentity = Depends(require_device_jwt),
+    session: Session = Depends(db_session),
+):
+    try:
+        payload = await request.json()
+    except ValueError:
+        raise ApiError("body must be JSON", status_code=400)
+    if not isinstance(payload, dict):
+        raise ApiError("body must be a JSON object", status_code=400)
+    imported = rules_service.import_rules(session, user_id=identity.user_id, payload=payload)
+    rules_service.invalidate_etag(request.app, identity.user_id)
+    return {"imported": imported}

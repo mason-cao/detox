@@ -14,6 +14,8 @@ from ..errors import ApiError
 from ..redis_client import get_redis, incr_with_expiry
 from ..services import ingest as ingest_service
 from ..services import rewards as rewards_service
+from ..services import rules as rules_service
+from ..services.timezones import remember_zone
 
 router = APIRouter(prefix="/v1", tags=["ingest"])
 
@@ -77,6 +79,9 @@ async def ingest(
             f"batch exceeds {settings.ingest_max_batch_rows} rows",
             status_code=413,
         )
+
+    if remember_zone(session, user_id=identity.user_id, name=payload.get("tz")):
+        rules_service.invalidate_etag(request.app, identity.user_id)
 
     counts = ingest_service.ingest_batch(
         session,

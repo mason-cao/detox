@@ -6,7 +6,7 @@ the full payload. The etag is a SHA-256 of the canonical JSON of the
 payload, truncated to 16 hex chars — content-addressable, so we don't need
 ``updated_at`` columns on every table.
 
-Task 8 added Redis-backed caching: the etag is stored under
+Redis-backed caching: the etag is stored under
 ``rules:etag:<user_id>`` for 30 s so a 304 short-circuits before we touch
 the database. ``invalidate_etag`` busts that key on every rule write.
 """
@@ -116,3 +116,134 @@ def bust_for_request(request) -> None:
     """Convenience: bust the etag for whoever made this request."""
     user_id = getattr(request.state, "user_id", None)
     invalidate_etag(request.app, user_id)
+
+
+_GOAL_TYPES = {"daily_total", "app_limit", "bedtime"}
+_IMPORTABLE_SETTINGS = {"idle_timeout_minutes", "ghost_mode"}
+
+
+def _positive_int_or_none(value: Any) -> int | None:
+    if value is None:
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def import_rules(session: Session, *, user_id: str, payload: dict[str, Any]) -> dict[str, int]:
+    """Merge a newly paired Mac's local rules into the account.
+
+    Anything the account already has wins: existing blocks and category
+    blocks are kept, a goal type the account already has an active goal for
+    is skipped, and settings already set in the cloud are left alone. Focus
+    Mode isn't imported; it stays a per-Mac control.
+    """
+    imported = {"blocks": 0, "category_blocks": 0, "goals": 0, "settings": 0}
+
+    for row in payload.get("blocks") or []:
+        if not isinstance(row, dict):
+            continue
+        app_name = row.get("app_name")
+        if not isinstance(app_name, str) or not app_name.strip():
+            continue
+        result = session.execute(
+            text(
+                """
+                INSERT INTO app_blocks (user_id, app_name, block_type, daily_limit_minutes)
+                VALUES (:user_id, :app_name, 'blocked', :limit)
+                ON CONFLICT (user_id, app_name) DO NOTHING
+                """
+            ),
+            {
+                "user_id": user_id,
+                "app_name": app_name.strip(),
+                "limit": _positive_int_or_none(row.get("daily_limit_minutes")),
+            },
+        )
+        imported["blocks"] += result.rowcount or 0
+
+    for row in payload.get("category_blocks") or []:
+        name = row.get("category_name") if isinstance(row, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            continue
+        result = session.execute(
+            text(
+                """
+                INSERT INTO category_blocks (user_id, category_name, active)
+                VALUES (:user_id, :name, 1)
+                ON CONFLICT (user_id, category_name) DO NOTHING
+                """
+            ),
+            {"user_id": user_id, "name": name.strip()},
+        )
+        imported["category_blocks"] += result.rowcount or 0
+
+    for row in payload.get("goals") or []:
+        if not isinstance(row, dict) or row.get("type") not in _GOAL_TYPES:
+            continue
+        goal_type = row["type"]
+        app_name = row.get("app_name") if goal_type == "app_limit" else None
+        target = _positive_int_or_none(row.get("target_minutes"))
+        bedtime_hour = row.get("bedtime_hour")
+        bedtime_minute = row.get("bedtime_minute") or 0
+        if goal_type in {"daily_total", "app_limit"} and target is None:
+            continue
+        if goal_type == "app_limit" and not (isinstance(app_name, str) and app_name.strip()):
+            continue
+        if goal_type == "bedtime":
+            try:
+                bedtime_hour, bedtime_minute = int(bedtime_hour), int(bedtime_minute)
+            except (TypeError, ValueError):
+                continue
+            if not (0 <= bedtime_hour <= 23 and 0 <= bedtime_minute <= 59):
+                continue
+        else:
+            bedtime_hour = bedtime_minute = None
+
+        exists = session.execute(
+            text(
+                "SELECT 1 FROM goals WHERE user_id = :user_id AND active = 1 "
+                "AND type = :type AND app_name IS NOT DISTINCT FROM :app_name LIMIT 1"
+            ),
+            {"user_id": user_id, "type": goal_type, "app_name": app_name},
+        ).first()
+        if exists:
+            continue
+        session.execute(
+            text(
+                """
+                INSERT INTO goals
+                    (user_id, type, target_minutes, app_name, bedtime_hour, bedtime_minute, active)
+                VALUES (:user_id, :type, :target, :app_name, :hour, :minute, 1)
+                """
+            ),
+            {
+                "user_id": user_id,
+                "type": goal_type,
+                "target": target,
+                "app_name": app_name,
+                "hour": bedtime_hour,
+                "minute": bedtime_minute,
+            },
+        )
+        imported["goals"] += 1
+
+    settings = payload.get("settings") or {}
+    if isinstance(settings, dict):
+        for key, value in settings.items():
+            if key not in _IMPORTABLE_SETTINGS or value is None:
+                continue
+            result = session.execute(
+                text(
+                    """
+                    INSERT INTO settings (user_id, key, value) VALUES (:user_id, :key, :value)
+                    ON CONFLICT (user_id, key) DO NOTHING
+                    """
+                ),
+                {"user_id": user_id, "key": key, "value": str(value)},
+            )
+            imported["settings"] += result.rowcount or 0
+
+    return imported

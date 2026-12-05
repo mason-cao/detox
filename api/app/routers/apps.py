@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
@@ -11,6 +10,7 @@ from ..db import db_session
 from ..dependencies import api_request_setup
 from ..errors import ApiError
 from ..services import apps as apps_service
+from ..services.timezones import user_today
 from ..validation import (
     require_json_object,
     require_text,
@@ -52,7 +52,7 @@ async def app_detail(
 ) -> dict:
     if period not in _VALID_PERIODS:
         raise ApiError("Invalid period. Use week or month")
-    selected_date = validate_date(date or datetime.now().strftime("%Y-%m-%d"))
+    selected_date = validate_date(date or user_today(session, user_id=request.state.user_id))
     return apps_service.app_detail(
         session,
         user_id=request.state.user_id,

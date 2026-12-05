@@ -152,7 +152,7 @@ def list_devices(session: Session, *, user_id: str) -> list[dict]:
             """
             SELECT id, device_name, agent_version, last_sync_at
             FROM devices
-            WHERE user_id = :user_id
+            WHERE user_id = :user_id AND revoked_at IS NULL
             ORDER BY last_sync_at DESC NULLS LAST, device_name
             """
         ),
@@ -167,6 +167,25 @@ def list_devices(session: Session, *, user_id: str) -> list[dict]:
         }
         for row in rows
     ]
+
+
+def revoke(session: Session, *, user_id: str, device_id: str) -> None:
+    """Revoke a device: its token stops authenticating immediately."""
+    import re
+
+    if not re.match(r"^[0-9a-fA-F-]{36}$", device_id or ""):
+        raise ApiError("device not found", status_code=404)
+    result = session.execute(
+        text(
+            """
+            UPDATE devices SET revoked_at = now()
+            WHERE id = :device_id AND user_id = :user_id AND revoked_at IS NULL
+            """
+        ),
+        {"device_id": device_id, "user_id": user_id},
+    )
+    if result.rowcount == 0:
+        raise ApiError("device not found", status_code=404)
 
 
 def heartbeat(

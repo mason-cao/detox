@@ -428,6 +428,10 @@ def test_milestone_rollup_awards_streak_days(pg_client):
         _seed_app_usage(
             pg_client.user_id, app_name="Slack", day=day, samples=600
         )  # 20 min — under 120 min goal
+    # A day is only final once newer usage has synced, so give today a row.
+    _seed_app_usage(
+        pg_client.user_id, app_name="Slack", day=today.strftime("%Y-%m-%d"), samples=1
+    )
 
     try:
         # The agent posts an ingest; the rollup runs server-side.

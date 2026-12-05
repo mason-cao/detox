@@ -27,6 +27,8 @@ from ..db import db_session
 from ..dependencies import api_request_setup
 from ..errors import ApiError
 from ..services import rewards as rewards_service
+from ..services import rules as rules_service
+from ..services.timezones import user_now, user_today, user_tz
 from ..validation import (
     require_json_object,
     require_text,
@@ -121,7 +123,8 @@ async def stats_daily(
     date: str | None = Query(default=None),
     session: Session = Depends(db_session),
 ) -> dict[str, object]:
-    selected = validate_date(date or datetime.now().strftime("%Y-%m-%d"))
+    selected = validate_date(date or user_today(session, user_id=request.state.user_id))
+    tz = user_tz(session, user_id=request.state.user_id)
 
     pickup_rows = session.execute(
         text(
@@ -132,12 +135,12 @@ async def stats_daily(
     ).all()
     pickups = len(pickup_rows)
     first_pickup = (
-        datetime.fromtimestamp(pickup_rows[0].timestamp).strftime("%I:%M %p")
+        datetime.fromtimestamp(pickup_rows[0].timestamp, tz=tz).strftime("%I:%M %p")
         if pickups
         else None
     )
     last_pickup = (
-        datetime.fromtimestamp(pickup_rows[-1].timestamp).strftime("%I:%M %p")
+        datetime.fromtimestamp(pickup_rows[-1].timestamp, tz=tz).strftime("%I:%M %p")
         if pickups
         else None
     )
@@ -211,7 +214,7 @@ async def stats_weekly(
     from datetime import timedelta
 
     if week_start is None:
-        today = datetime.now()
+        today = user_now(session, user_id=request.state.user_id)
         monday = today - timedelta(days=today.weekday())
         selected = monday.strftime("%Y-%m-%d")
     else:
@@ -314,13 +317,29 @@ async def market_refund(
 # ── Focus mode + cards (cloud no-ops) ────────────────────────────────
 
 
-@router.post("/focus-mode/enable", summary="Cloud no-op")
+@router.post("/focus-mode/enable", summary="Focus Mode starts on the Mac")
 async def focus_mode_enable() -> dict[str, bool]:
-    return {"ok": True}
+    # Enabling needs the Mac's frontmost app (it stays allowed), so it can
+    # only start from the menu-bar dashboard on that Mac.
+    raise ApiError(
+        "Focus Mode starts from the dashboard on your Mac.",
+        status_code=409,
+    )
 
 
-@router.post("/focus-mode/disable", summary="Cloud no-op")
-async def focus_mode_disable() -> dict[str, bool]:
+@router.post("/focus-mode/disable", summary="Turn off Focus Mode")
+async def focus_mode_disable(
+    request: Request,
+    session: Session = Depends(db_session),
+) -> dict[str, bool]:
+    session.execute(
+        text(
+            "INSERT INTO settings (user_id, key, value) VALUES (:uid, 'whitelist_mode', '0') "
+            "ON CONFLICT (user_id, key) DO UPDATE SET value = EXCLUDED.value"
+        ),
+        {"uid": request.state.user_id},
+    )
+    rules_service.bust_for_request(request)
     return {"ok": True}
 
 

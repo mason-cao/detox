@@ -25,18 +25,12 @@ RUN apt-get update \
         libpq-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Pyproject is the dep source of truth — keep this list in lock-step.
-RUN python -m venv /opt/venv \
+# Dependencies come straight from pyproject.toml so the two can't drift.
+COPY api/pyproject.toml /build/pyproject.toml
+RUN python -c "import tomllib; print('\\n'.join(tomllib.load(open('/build/pyproject.toml', 'rb'))['project']['dependencies']))" > /build/requirements.txt \
+    && python -m venv /opt/venv \
     && /opt/venv/bin/pip install --upgrade pip \
-    && /opt/venv/bin/pip install \
-        "fastapi>=0.115,<1.0" \
-        "uvicorn[standard]>=0.34,<1.0" \
-        "sqlalchemy>=2.0,<3.0" \
-        "alembic>=1.13,<2.0" \
-        "psycopg[binary]>=3.2,<4.0" \
-        "pyjwt[crypto]>=2.8,<3.0" \
-        "httpx>=0.27,<1.0" \
-        "redis>=5.0,<6.0"
+    && /opt/venv/bin/pip install -r /build/requirements.txt
 
 # ── Stage 2: runtime ─────────────────────────────────────────────────
 FROM python:3.11-slim

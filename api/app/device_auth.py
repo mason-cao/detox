@@ -12,18 +12,24 @@ dispatcher can pick the right verifier from the token alone.
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass
 from typing import Final
 
 import jwt
 from fastapi import Request
+from sqlalchemy import text
 
 from .config import Settings
 from .errors import ApiError
 
 
 _ALG: Final = "HS256"
+_UUID_RE: Final = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -87,7 +93,40 @@ def resolve_device_identity(request: Request) -> DeviceIdentity:
     device_id = claims.get("device_id")
     if not sub or not device_id:
         raise ApiError("device token missing claims", status_code=401)
-    return DeviceIdentity(user_id=str(sub), device_id=str(device_id))
+    identity = DeviceIdentity(user_id=str(sub), device_id=str(device_id))
+    _require_active_device(request, identity)
+    return identity
+
+
+def _require_active_device(request: Request, identity: DeviceIdentity) -> None:
+    """Reject tokens for devices that were revoked or deleted with the account.
+
+    Device JWTs don't expire, so this lookup is what makes revocation work.
+    Skipped when no database is configured (unit tests of the token itself).
+    """
+    factory = getattr(request.app.state, "session_factory", None)
+    if factory is None:
+        return
+    if not (_UUID_RE.match(identity.user_id) and _UUID_RE.match(identity.device_id)):
+        raise ApiError("device token has malformed claims", status_code=401)
+
+    from .db import set_user_guc
+
+    session = factory()
+    try:
+        with session.begin():
+            set_user_guc(session, identity.user_id)
+            row = session.execute(
+                text(
+                    "SELECT revoked_at FROM devices "
+                    "WHERE id = :device_id AND user_id = :user_id"
+                ),
+                {"device_id": identity.device_id, "user_id": identity.user_id},
+            ).first()
+    finally:
+        session.close()
+    if row is None or row[0] is not None:
+        raise ApiError("device has been revoked; pair this Mac again", status_code=401)
 
 
 def looks_like_device_token(authorization_header: str | None) -> bool:

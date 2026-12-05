@@ -71,6 +71,16 @@ async def list_devices(
     return devices_service.list_devices(session, user_id=user_id)
 
 
+@router.delete("/{device_id}", summary="Revoke a paired device")
+async def revoke_device(
+    device_id: str,
+    user_id: str = Depends(require_user_jwt),
+    session: Session = Depends(db_session),
+) -> dict:
+    devices_service.revoke(session, user_id=user_id, device_id=device_id)
+    return {"ok": True}
+
+
 @router.post("/{device_id}/heartbeat", summary="Record agent liveness")
 async def heartbeat(
     device_id: str,
