@@ -33,8 +33,13 @@ def _program_arguments():
     return [sys.executable, "-m", "agent"]
 
 
+def _source_root():
+    """Repo root for a source install: the folder that contains ``agent/``."""
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
 def _plist_payload():
-    return {
+    payload = {
         "Label": BUNDLE_IDENTIFIER,
         "ProgramArguments": _program_arguments(),
         "RunAtLoad": True,
@@ -43,6 +48,11 @@ def _plist_payload():
         "StandardErrorPath": LOG_PATH,
         "ProcessType": "Interactive",
     }
+    if payload["ProgramArguments"][1:] == ["-m", "agent"]:
+        # launchd starts jobs in "/", where ``python -m agent`` can't find
+        # the package. Run from the repo root instead.
+        payload["WorkingDirectory"] = _source_root()
+    return payload
 
 
 def is_installed():

@@ -58,7 +58,8 @@ DEFAULT_IDLE_TIMEOUT_MINUTES = 5
 BEDTIME_REMINDER_WINDOW_HOURS = 6  # remind once within this many hours after bedtime
 MAX_IDLE_TIMEOUT_MINUTES = 120
 
-CLOUD_API_BASE = os.environ.get("DETOX_CLOUD_API_BASE", "https://api.detox.app")
+DEFAULT_CLOUD_API_BASE = "https://api-production-ab65.up.railway.app"
+CLOUD_API_BASE = os.environ.get("DETOX_CLOUD_API_BASE") or DEFAULT_CLOUD_API_BASE
 CLOUD_PULL_INTERVAL_SECONDS = 30
 CLOUD_PUSH_INTERVAL_SECONDS = 300
 CLOUD_HTTP_TIMEOUT_SECONDS = 5
@@ -70,7 +71,19 @@ DEFAULT_SETTINGS = {
     "idle_timeout_minutes": str(DEFAULT_IDLE_TIMEOUT_MINUTES),
     "whitelist_mode": "0",
     "ghost_mode": "0",
+    # Bedtime lock: from the bedtime goal until wake_time, only Focus Mode
+    # allowlisted (and protected) apps may stay open.
+    "bedtime_lock": "0",
+    "wake_time": "07:00",
 }
+
+# Pausing blocking takes a typed reason and a wait that doubles with each
+# pause started that day, so it's a decision rather than a reflex.
+PAUSE_REASON_MIN_CHARS = 10
+PAUSE_BASE_WAIT_SECONDS = 30
+PAUSE_MAX_WAIT_SECONDS = 300
+PAUSE_MINUTE_CHOICES = (5, 15, 30, 60)
+PAUSE_READY_WINDOW_SECONDS = 300  # a ready request expires if not started
 
 # Settings the dashboard may write through POST /api/settings. Everything
 # else in the settings table is internal state (rollup markers, the ghost
