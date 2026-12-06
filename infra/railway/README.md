@@ -63,6 +63,30 @@ Run the migration before deploying code that needs it. Migrations 0006 and 0007 
 
 The healthcheck path is `/healthz` (configured in `railway.toml`); Railway holds traffic until it returns 200.
 
+## Database role (Supabase)
+
+Don't point `DETOX_DATABASE_URL` at `postgres`. On Supabase that role has `BYPASSRLS`, so the per-user row policies never apply. The api connects as `detox_api`, a login role without `BYPASSRLS` that owns the tables (the same setup CI tests). Owners are still bound by the policies because the user tables use `FORCE ROW LEVEL SECURITY`. Because it owns the tables, `alembic upgrade head` runs as `detox_api` too.
+
+Supabase also grants `anon` and `authenticated` full access to every table in `public` by default, and the anon key ships in `/config.js`. The dashboard only uses Supabase for sign-in, so take that access away.
+
+Run once as `postgres` (SQL editor), with a long random password:
+
+```sql
+CREATE ROLE detox_api LOGIN PASSWORD '<password>'
+    NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+GRANT detox_api TO postgres;
+GRANT USAGE, CREATE ON SCHEMA public TO detox_api;
+-- repeat for every table in public, alembic_version included:
+ALTER TABLE public.<table> OWNER TO detox_api;
+
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon, authenticated;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM anon, authenticated;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON TABLES FROM anon, authenticated;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON SEQUENCES FROM anon, authenticated;
+```
+
+Through the pooler the user name is `detox_api.<project-ref>`, so `DETOX_DATABASE_URL` looks like `postgresql+psycopg://detox_api.<project-ref>:<password>@aws-1-<region>.pooler.supabase.com:6543/postgres`.
+
 ## Custom domain
 
 In the api service → **Settings → Networking → Custom Domain**, add your domain (for example `api.detox.app`). Railway provisions the cert. Point the DNS at the CNAME Railway gives you, then update `DEFAULT_CLOUD_API_BASE` in `agent/config.py` and `scripts/pair-cloud.sh`.
