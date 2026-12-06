@@ -1,7 +1,8 @@
 /* ── Supabase auth glue ──────────────────────────────────────────────
  *
- * Shared across index.html, sign-in.html, and pair.html. Pulls
- * supabase-js v2 from esm.sh as a module, caches it on `window.Auth`.
+ * Shared across index.html, sign-in.html, and pair.html. Loads one exact
+ * supabase-js build from jsDelivr with a Subresource Integrity hash, so a
+ * changed or compromised CDN file is refused instead of run.
  *
  * Local dev (no DETOX_SUPABASE_URL env): the Flask /api/config returns
  * empty strings. Auth then runs in "shim" mode — `ready()` resolves with
@@ -10,6 +11,24 @@
  */
 
 (function () {
+    // Bump both fields together. Hash: the sha384 of the exact file, base64.
+    const SUPABASE_JS = {
+        src: 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js',
+        integrity: 'sha384-52qrr4g2otI6DO3GY9aVkrMvpcIQmZsUFXzMF3SqV/x7cWDxfdXmNBaNj1lio1MV',
+    };
+
+    function loadPinnedScript({ src, integrity }) {
+        return new Promise((resolve, reject) => {
+            const script = document.createElement('script');
+            script.src = src;
+            script.integrity = integrity;
+            script.crossOrigin = 'anonymous';
+            script.onload = resolve;
+            script.onerror = () => reject(new Error('Could not load the sign-in library.'));
+            document.head.appendChild(script);
+        });
+    }
+
     const Auth = {
         _bootstrapPromise: null,
         _client: null,
@@ -21,8 +40,10 @@
                 const cfg = await this._loadConfig();
                 this._config = cfg;
                 if (!cfg.supabase_url || !cfg.supabase_anon_key) return null;
-                const mod = await import('https://esm.sh/@supabase/supabase-js@2');
-                this._client = mod.createClient(cfg.supabase_url, cfg.supabase_anon_key);
+                if (!window.supabase || !window.supabase.createClient) {
+                    await loadPinnedScript(SUPABASE_JS);
+                }
+                this._client = window.supabase.createClient(cfg.supabase_url, cfg.supabase_anon_key);
                 return this._client;
             })();
             return this._bootstrapPromise;
