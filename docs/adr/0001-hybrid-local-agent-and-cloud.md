@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-04-17
-- **Context:** Phase 0 monorepo reorg (`docs/plans/2026-04-17-phase-0-monorepo-reorg.md`)
+- **Context:** Phase 0 monorepo reorg
 - **Supersedes:** Implicit "local-only v1" assumption in the original `backend/`
   + `frontend/` layout.
 
@@ -13,7 +13,7 @@ app every 2 seconds via `osascript`, stores sessions in SQLite, and serves a
 vanilla-JS dashboard through Flask on `localhost:5050`. Restrictions are
 enforced locally via `pkill -x`.
 
-The redesign (`docs/specs/2026-04-17-detox-redesign-design.md`) extends Detox
+The redesign extends Detox
 in two directions simultaneously:
 
 1. A substantially more ambitious UI (the Isle metaphor, a reward economy, a

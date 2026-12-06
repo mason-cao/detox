@@ -23,3 +23,7 @@ infra/cloudflare/.wrangler/
 web/config.js
 supabase/.temp/
 supabase/.branches/
+
+# Working notes: specs and implementation plans stay local.
+docs/plans/
+docs/specs/
