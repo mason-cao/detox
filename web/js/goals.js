@@ -3,7 +3,12 @@
 const Goals = {
     async render(container) {
         destroyCharts();
-        const goals = await App.api('/api/goals');
+        const [goals, settings] = await Promise.all([
+            App.api('/api/goals'),
+            App.api('/api/settings'),
+        ]);
+        const bedtimeLock = settings.bedtime_lock === '1';
+        const wakeTime = settings.wake_time || '07:00';
 
         const dailyGoals = goals.filter(g => g.type === 'daily_total');
         const appGoals = goals.filter(g => g.type === 'app_limit');
@@ -86,6 +91,20 @@ const Goals = {
                                         <div class="decree__body">${h12}:${min} ${ampm}</div>
                                     </div>
                                     <button class="pixel-button pixel-button--danger" onclick="App.runAction(() => Goals.removeGoal(${g.id}))">REPEAL</button>
+                                </div>
+                                <div class="rule-toggle-panel bedtime-lock">
+                                    <div>
+                                        <div class="rule-toggle-panel__title">LOCK UNTIL MORNING</div>
+                                        <div class="rule-toggle-panel__detail">From the bell until wake time, only whitelisted residents stay open. Pausing still works, with its wait.</div>
+                                        <label class="bedtime-lock__wake">
+                                            WAKE AT
+                                            <input class="pixel-modal__input" type="time" id="wakeTime" value="${App.escapeAttr(wakeTime)}" onchange="App.runAction(() => Goals.saveWakeTime(this.value))">
+                                        </label>
+                                    </div>
+                                    <label class="rule-board__toggle" aria-label="Lock apps from bedtime until wake time">
+                                        <input type="checkbox" ${bedtimeLock ? 'checked' : ''} onchange="App.runAction(() => Goals.toggleBedtimeLock(event.target.checked))">
+                                        <span class="rule-board__knob" aria-hidden="true"></span>
+                                    </label>
                                 </div>`;
                             }).join('') : `<div class="decree-empty">No bedtime bell set.</div>`}
                         </div>
@@ -94,6 +113,17 @@ const Goals = {
                 </div>
             </div>
         `;
+    },
+
+    async toggleBedtimeLock(enabled) {
+        await App.api('/api/settings', { method: 'POST', body: { bedtime_lock: enabled ? '1' : '0' } });
+        App.toast(enabled ? 'Bedtime lock on' : 'Bedtime lock off', enabled ? 'warning' : 'info');
+    },
+
+    async saveWakeTime(value) {
+        if (!value) return;
+        await App.api('/api/settings', { method: 'POST', body: { wake_time: value } });
+        App.toast(`Wake time set to ${value}`, 'success');
     },
 
     addDailyGoal() {

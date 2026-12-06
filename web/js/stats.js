@@ -8,9 +8,12 @@ const Stats = {
         const date = App.currentDate;
         const weekStart = App.getWeekStart(date);
 
-        const [daily, weekly] = await Promise.all([
+        const [daily, weekly, compare] = await Promise.all([
             App.api(`/api/stats/daily?date=${date}`),
             App.api(`/api/stats/weekly?week_start=${weekStart}`),
+            this.view === 'weekly'
+                ? App.api(`/api/stats/compare?end=${date}`).catch(() => null)
+                : Promise.resolve(null),
         ]);
 
         container.innerHTML = `
@@ -35,7 +38,7 @@ const Stats = {
                                 <button class="pixel-button" onclick="App.nextDate()">&#8250;</button>
                             </div>
                         </div>
-                        ${this.view === 'daily' ? this.renderDaily(daily) : this.renderWeekly(weekly)}
+                        ${this.view === 'daily' ? this.renderDaily(daily) : this.renderWeekly(weekly) + this.renderCompare(compare)}
                     </div>
                 </div>
             </div>
@@ -144,6 +147,88 @@ const Stats = {
                 </div>
             </div>
         `;
+    },
+
+    // Less screen time is the good direction, so a drop reads as "down" in green.
+    renderCompare(compare) {
+        if (!compare) return '';
+        setTimeout(() => this.renderCompareChart(compare), 0);
+        const change = Math.abs(compare.change_minutes) < 0.5 ? 0 : compare.change_minutes;
+        const direction = change < 0 ? 'down' : change > 0 ? 'up' : 'flat';
+        const verb = direction === 'down' ? 'less' : direction === 'up' ? 'more' : 'the same';
+        const amount = direction === 'flat' ? '' : App.formatTime(Math.abs(change));
+        const percent = compare.change_percent === null || direction === 'flat'
+            ? ''
+            : ` (${compare.change_percent > 0 ? '+' : ''}${compare.change_percent}%)`;
+        const range = `${App.formatDayShort(compare.this_week.start)}–${App.formatDayShort(compare.this_week.end)}`;
+        // Seconds of use round to "0m"; leave those apps out, and call a change
+        // under half a minute flat rather than "+0m".
+        const rows = compare.apps.filter(app => Math.max(app.this_week, app.last_week) >= 1).map(app => {
+            const delta = Math.abs(app.change_minutes) < 0.5 ? 0 : app.change_minutes;
+            const cls = delta < 0 ? 'down' : delta > 0 ? 'up' : 'flat';
+            const sign = delta > 0 ? '+' : delta < 0 ? '−' : '';
+            return `
+                <tr>
+                    <th scope="row">${App.escapeHtml(app.app_name)}</th>
+                    <td>${App.formatTime(app.last_week)}</td>
+                    <td>${App.formatTime(app.this_week)}</td>
+                    <td class="compare-delta compare-delta--${cls}">${sign}${App.formatTime(Math.abs(delta))}</td>
+                </tr>`;
+        }).join('');
+        return `
+            <div class="chronicle-chart chronicle-chart--ledger compare-card">
+                <div class="chronicle-chart__titlebar">
+                    <h3>VS. THE WEEK BEFORE</h3>
+                    <span>${range}</span>
+                </div>
+                <p class="compare-card__headline compare-card__headline--${direction}">
+                    ${direction === 'flat'
+                        ? 'Same screen time as the 7 days before.'
+                        : `${amount} ${verb} than the 7 days before${percent}.`}
+                </p>
+                <div class="chart-wrapper" style="position: relative; height: 200px;">
+                    <canvas id="compareStatsChart" aria-label="Screen time per day, this week against the week before"></canvas>
+                </div>
+                ${rows ? `
+                    <table class="compare-table">
+                        <thead><tr><th scope="col">RESIDENT</th><th scope="col">WEEK BEFORE</th><th scope="col">LAST 7 DAYS</th><th scope="col">CHANGE</th></tr></thead>
+                        <tbody>${rows}</tbody>
+                    </table>
+                ` : ''}
+            </div>
+        `;
+    },
+
+    renderCompareChart(compare) {
+        const ctx = document.getElementById('compareStatsChart');
+        if (!ctx || !chartsAvailable()) return;
+        new Chart(ctx, {
+            type: 'bar',
+            data: {
+                labels: compare.this_week.days.map(d => App.formatDayShort(d.date)),
+                datasets: [{
+                    label: 'Week before',
+                    data: compare.last_week.days.map(d => d.minutes),
+                    backgroundColor: 'rgba(43, 33, 56, 0.22)',
+                    borderWidth: 0,
+                }, {
+                    label: 'Last 7 days',
+                    data: compare.this_week.days.map(d => d.minutes),
+                    backgroundColor: 'rgba(47, 126, 166, 0.55)',
+                    borderWidth: 0,
+                }],
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                animation: App.chartAnimation(600),
+                plugins: { legend: { labels: { color: App.chartTickColor(), padding: 12 } } },
+                scales: {
+                    x: { grid: { display: false }, ticks: { color: App.chartTickColor() } },
+                    y: { grid: { color: App.chartGridColor() }, ticks: { color: App.chartTickColor(), callback: v => App.formatTime(v) } },
+                },
+            },
+        });
     },
 
     renderWeeklyChart(weekly) {

@@ -3,10 +3,14 @@
 const Settings = {
     async render(container) {
         destroyCharts();
-        const [settings, categories] = await Promise.all([
+        const cloud = !!(window.Auth && Auth.configured && Auth.configured());
+        const [settings, categories, devices] = await Promise.all([
             App.api('/api/settings'),
             App.api('/api/categories'),
+            cloud ? App.api('/v1/devices').catch(() => []) : Promise.resolve(null),
         ]);
+        let marker = 0;
+        const mark = () => String(++marker).padStart(2, '0');
 
         const parsedIdleTimeout = parseInt(settings.idle_timeout_minutes ?? '5', 10);
         const idleTimeout = Number.isFinite(parsedIdleTimeout) ? Math.min(120, Math.max(0, parsedIdleTimeout)) : 5;
@@ -39,7 +43,7 @@ const Settings = {
                         <section class="study-section study-section--tracking">
                             <div class="study-section__header">
                                 <div class="study-section__heading">
-                                    <span class="study-section__marker">01</span>
+                                    <span class="study-section__marker">${mark()}</span>
                                     <h2 class="study-section__title">TRACKING</h2>
                                 </div>
                             </div>
@@ -67,7 +71,7 @@ const Settings = {
                         <section class="study-section study-section--privacy">
                             <div class="study-section__header">
                                 <div class="study-section__heading">
-                                    <span class="study-section__marker">02</span>
+                                    <span class="study-section__marker">${mark()}</span>
                                     <h2 class="study-section__title">PRIVACY</h2>
                                 </div>
                             </div>
@@ -92,7 +96,7 @@ const Settings = {
                         <section class="study-section study-section--export">
                             <div class="study-section__header">
                                 <div class="study-section__heading">
-                                    <span class="study-section__marker">03</span>
+                                    <span class="study-section__marker">${mark()}</span>
                                     <h2 class="study-section__title">DATA EXPORT</h2>
                                 </div>
                             </div>
@@ -125,14 +129,28 @@ const Settings = {
                                         </div>
                                         <button class="pixel-button" onclick="App.runAction(() => Settings.exportFull())">DOWNLOAD ARCHIVE</button>
                                     </div>
+                                    ${cloud ? '' : `
+                                    <div class="study-divider" aria-hidden="true"></div>
+                                    <div class="study-row">
+                                        <div>
+                                            <div class="study-row__label">RESTORE FROM ARCHIVE</div>
+                                            <div class="study-row__detail">Merge a full archive back in. Nothing here is overwritten, and restored history stays on this Mac.</div>
+                                        </div>
+                                        <label class="pixel-button study-file-button">
+                                            CHOOSE FILE
+                                            <input type="file" accept="application/json,.json" onchange="App.runAction(() => Settings.importArchive(this))">
+                                        </label>
+                                    </div>`}
                                 </div>
                             </div>
                         </section>
 
+                        ${cloud ? this.devicesSection(devices || [], mark()) + this.timezoneSection(settings, mark()) : ''}
+
                         <section class="study-section study-section--danger">
                             <div class="study-section__header">
                                 <div class="study-section__heading">
-                                    <span class="study-section__marker">04</span>
+                                    <span class="study-section__marker">${mark()}</span>
                                     <h2 class="study-section__title">DANGER ZONE</h2>
                                 </div>
                             </div>
@@ -153,7 +171,7 @@ const Settings = {
                         <section class="study-section study-section--wide study-section--categories">
                             <div class="study-section__header">
                                 <div class="study-section__heading">
-                                    <span class="study-section__marker">05</span>
+                                    <span class="study-section__marker">${mark()}</span>
                                     <h2 class="study-section__title">CATEGORIES</h2>
                                 </div>
                                 <button class="pixel-button pixel-button--primary" onclick="App.runAction(() => Settings.addCategory())">CATEGORIZE</button>
@@ -180,7 +198,7 @@ const Settings = {
                         <section class="study-section study-section--wide study-section--shortcuts">
                             <div class="study-section__header">
                                 <div class="study-section__heading">
-                                    <span class="study-section__marker">06</span>
+                                    <span class="study-section__marker">${mark()}</span>
                                     <h2 class="study-section__title">SHORTCUTS</h2>
                                 </div>
                             </div>
@@ -207,7 +225,7 @@ const Settings = {
                         <section class="study-section study-section--wide study-section--about">
                             <div class="study-section__header">
                                 <div class="study-section__heading">
-                                    <span class="study-section__marker">07</span>
+                                    <span class="study-section__marker">${mark()}</span>
                                     <h2 class="study-section__title">ABOUT</h2>
                                 </div>
                             </div>
@@ -263,10 +281,129 @@ const Settings = {
     async exportFull() {
         const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
         const a = document.createElement('a');
-        a.href = '/api/export/full';
         a.download = `detox-full-export-${stamp}.json`;
+        if (window.Auth && Auth.configured && Auth.configured()) {
+            // The cloud needs the sign-in token, which a plain link can't send.
+            const data = await App.api('/api/export/full');
+            a.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
+            setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+        } else {
+            a.href = '/api/export/full';
+        }
         a.click();
         App.toast('Archive download started', 'success');
+    },
+
+    async importArchive(input) {
+        const file = input.files && input.files[0];
+        input.value = '';
+        if (!file) return;
+        let payload;
+        try {
+            payload = JSON.parse(await file.text());
+        } catch (_) {
+            throw new Error("That file isn't valid JSON.");
+        }
+        const tables = (payload && payload.tables) || {};
+        const usageRows = ['app_usage', 'sessions', 'pickups']
+            .reduce((sum, name) => sum + ((tables[name] || []).length), 0);
+        const ok = await App.confirmDialog(
+            'RESTORE THIS ARCHIVE?',
+            `It holds ${usageRows.toLocaleString()} usage rows plus rules and settings. Rows you already have are skipped; nothing is overwritten.`,
+            'RESTORE',
+        );
+        if (!ok) return;
+        const result = await App.api('/api/import', { method: 'POST', body: payload });
+        const added = result.imported || {};
+        const usage = (added.app_usage || 0) + (added.sessions || 0) + (added.pickups || 0);
+        const rules = (added.app_blocks || 0) + (added.category_blocks || 0) + (added.goals || 0);
+        App.toast(`Restored ${usage.toLocaleString()} usage rows and ${rules} rules`, 'success');
+        (result.skipped || []).forEach(note => App.toast(note, 'info'));
+        this.render(document.getElementById('content'));
+    },
+
+    devicesSection(devices, marker) {
+        const when = iso => {
+            if (!iso) return 'never synced';
+            const d = new Date(iso);
+            return `last synced ${d.toLocaleDateString()} ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+        };
+        return `
+            <section class="study-section study-section--devices">
+                <div class="study-section__header">
+                    <div class="study-section__heading">
+                        <span class="study-section__marker">${marker}</span>
+                        <h2 class="study-section__title">DEVICES</h2>
+                    </div>
+                </div>
+                <div class="study-panel study-panel--devices">
+                    <div class="study-panel__icon" aria-hidden="true">MACS</div>
+                    <div class="study-panel__body">
+                        ${devices.length ? devices.map(device => `
+                            <div class="study-row">
+                                <div>
+                                    <div class="study-row__label">${App.escapeHtml(device.device_name || 'Unnamed Mac')}</div>
+                                    <div class="study-row__detail">${App.escapeHtml(when(device.last_sync_at))}${device.agent_version ? ` · Detox ${App.escapeHtml(device.agent_version)}` : ''}</div>
+                                </div>
+                                <button class="pixel-button pixel-button--danger" onclick="App.runAction(() => Settings.revokeDevice(${App.inlineArg(device.id)}, ${App.inlineArg(device.device_name || 'this Mac')}))">REVOKE</button>
+                            </div>
+                        `).join('<div class="study-divider" aria-hidden="true"></div>') : `
+                            <div class="study-row__detail">No Macs are paired. Pair one from the Detox menu bar.</div>
+                        `}
+                    </div>
+                </div>
+            </section>
+        `;
+    },
+
+    async revokeDevice(id, name) {
+        const ok = await App.confirmDialog(
+            'REVOKE THIS MAC?',
+            `${name} stops syncing right away and has to be paired again. Its data already in the cloud stays.`,
+            'REVOKE',
+        );
+        if (!ok) return;
+        await App.api(`/v1/devices/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        App.toast(`${name} revoked`, 'success');
+        this.render(document.getElementById('content'));
+    },
+
+    timezoneSection(settings, marker) {
+        const manual = settings.timezone_source === 'manual';
+        const current = settings.timezone || '';
+        const zones = (Intl.supportedValuesOf ? Intl.supportedValuesOf('timeZone') : [current]).filter(Boolean);
+        const autoLabel = !manual && current ? `Automatic (from your Mac: ${current})` : 'Automatic (from your Mac)';
+        return `
+            <section class="study-section study-section--timezone">
+                <div class="study-section__header">
+                    <div class="study-section__heading">
+                        <span class="study-section__marker">${marker}</span>
+                        <h2 class="study-section__title">TIME ZONE</h2>
+                    </div>
+                </div>
+                <div class="study-panel study-panel--timezone">
+                    <div class="study-panel__icon" aria-hidden="true">TIME</div>
+                    <div class="study-panel__body">
+                        <div class="study-row">
+                            <div>
+                                <div class="study-row__label">DAYS END AT MIDNIGHT IN</div>
+                                <div class="study-row__detail">Decides which day usage, Sunlight and streaks count toward.</div>
+                            </div>
+                            <select class="pixel-modal__input" id="timezoneSelect" aria-label="Time zone" onchange="App.runAction(() => Settings.saveTimezone(this.value))">
+                                <option value="auto" ${manual ? '' : 'selected'}>${App.escapeHtml(autoLabel)}</option>
+                                ${zones.map(zone => `<option value="${App.escapeAttr(zone)}" ${manual && zone === current ? 'selected' : ''}>${App.escapeHtml(zone.replace(/_/g, ' '))}</option>`).join('')}
+                            </select>
+                        </div>
+                    </div>
+                </div>
+            </section>
+        `;
+    },
+
+    async saveTimezone(value) {
+        await App.api('/api/settings', { method: 'POST', body: { timezone: value } });
+        App.toast(value === 'auto' ? 'Time zone follows your Mac again' : `Time zone set to ${value}`, 'success');
+        this.render(document.getElementById('content'));
     },
 
     async confirmDelete() {

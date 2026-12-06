@@ -2046,6 +2046,8 @@
 .study-panel--privacy .study-panel__icon { background: #a48bf5; }
 .study-panel--export .study-panel__icon { background: #2f7ea6; color: #fff8e8; }
 .study-panel--danger .study-panel__icon { background: var(--dc-danger); color: #fff8e8; }
+.study-panel--devices .study-panel__icon { background: var(--dc-moss); color: #fff8e8; }
+.study-panel--timezone .study-panel__icon { background: var(--dc-coin); }
 
 .study-panel__body {
     display: flex;
@@ -2236,4 +2238,169 @@
         flex-direction: column;
         text-align: center;
     }
+}
+
+/* ── Pause panel, bedtime banner, schedule picker ─────────────────── */
+
+.lockdown-banner--bedtime {
+    background: var(--dc-night);
+}
+
+.pause-panel--waiting,
+.pause-panel--ready {
+    box-shadow: 0 0 0 2px var(--dc-ink), inset 6px 0 0 var(--dc-coin);
+}
+
+.pause-panel--active {
+    box-shadow: 0 0 0 2px var(--dc-ink), inset 6px 0 0 var(--dc-danger);
+}
+
+.pause-panel__reason {
+    margin-top: var(--sp-1);
+    font-style: italic;
+    color: var(--dc-ink);
+    opacity: 0.8;
+}
+
+.pause-panel__actions {
+    display: flex;
+    gap: var(--sp-2);
+    flex-wrap: wrap;
+    justify-content: flex-end;
+}
+
+[data-pause-countdown] {
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+}
+
+.schedule-custom[hidden] {
+    display: none;
+}
+
+.schedule-days {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+    margin-bottom: var(--sp-3);
+}
+
+.schedule-day {
+    position: relative;
+    cursor: pointer;
+}
+
+.schedule-day input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+}
+
+.schedule-day span {
+    display: inline-block;
+    min-width: 3.2em;
+    padding: var(--sp-1) var(--sp-2);
+    text-align: center;
+    font-family: var(--font-game);
+    background: var(--dc-sand);
+    color: var(--dc-ink);
+    box-shadow: 0 0 0 2px var(--dc-ink);
+}
+
+.schedule-day input:checked + span {
+    background: var(--dc-sea);
+    color: #fff;
+}
+
+.schedule-day input:focus-visible + span {
+    outline: 3px solid var(--dc-coin);
+    outline-offset: 2px;
+}
+
+.schedule-hint {
+    margin: 0 0 var(--sp-3);
+    font-size: var(--fs-sm, 0.85rem);
+    opacity: 0.8;
+}
+
+.bedtime-lock {
+    margin-top: var(--sp-3);
+}
+
+.bedtime-lock__wake {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    margin-top: var(--sp-2);
+    font-family: var(--font-game);
+}
+
+.bedtime-lock__wake .pixel-modal__input {
+    width: auto;
+    padding: var(--sp-1) var(--sp-2);
+}
+
+/* ── Week-over-week comparison ───────────────────────────────────── */
+
+.compare-card {
+    margin-top: var(--sp-4);
+}
+
+.compare-card__headline {
+    margin: var(--sp-2) 0 var(--sp-3);
+    font-family: var(--font-game);
+    font-size: var(--fs-lg);
+}
+
+.compare-card__headline--down { color: var(--dc-ok); }
+.compare-card__headline--up { color: var(--dc-danger); }
+
+.compare-table {
+    width: 100%;
+    margin-top: var(--sp-3);
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+}
+
+.compare-table th,
+.compare-table td {
+    padding: var(--sp-1) var(--sp-2);
+    text-align: right;
+    border-bottom: 1px solid rgba(43, 33, 56, 0.15);
+}
+
+.compare-table th[scope="row"],
+.compare-table thead th:first-child {
+    text-align: left;
+}
+
+.compare-delta--down { color: var(--dc-ok); }
+.compare-delta--up { color: var(--dc-danger); }
+
+.study-file-button {
+    position: relative;
+    overflow: hidden;
+    cursor: pointer;
+}
+
+.study-file-button input[type="file"] {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    cursor: pointer;
+}
+
+.study-file-button:focus-within {
+    outline: 3px solid var(--dc-coin);
+    outline-offset: 2px;
+}
+
+/* Zone names are long; give the picker its own line under the label. */
+.study-panel--timezone .study-row {
+    flex-direction: column;
+    align-items: stretch;
+}
+
+#timezoneSelect {
+    width: 100%;
 }
