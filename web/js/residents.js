@@ -477,12 +477,30 @@ const Residents = {
 
     _pollInterval: null,
     _pollMs: 3000,
+    // The cloud only learns about usage when a Mac syncs (every few minutes),
+    // so polling it every 3 s just costs queries.
+    _cloudPollMs: 30000,
+    _lastPollAt: 0,
     _frontmostAppName: null,
+    _visibilityBound: false,
 
     startPoll() {
         this.stopPoll();
         this._poll();
-        this._pollInterval = setInterval(() => this._poll(), this._pollMs);
+        this._pollInterval = setInterval(() => this._tick(), this._pollMs);
+        if (!this._visibilityBound) {
+            this._visibilityBound = true;
+            document.addEventListener('visibilitychange', () => {
+                if (!document.hidden && this._pollInterval) this._poll();
+            });
+        }
+    },
+
+    _tick() {
+        if (document.hidden) return;
+        const cloud = !!(window.Auth && Auth.configured && Auth.configured());
+        if (cloud && Date.now() - this._lastPollAt < this._cloudPollMs) return;
+        this._poll();
     },
 
     stopPoll() {
@@ -491,6 +509,7 @@ const Residents = {
     },
 
     async _poll() {
+        this._lastPollAt = Date.now();
         try {
             const res = await App.api('/api/dashboard/now');
             this.applyFrontmost(res && res.app_name ? res.app_name : null);

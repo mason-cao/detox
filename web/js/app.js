@@ -620,6 +620,7 @@ const App = {
 
     startAutoRefresh() {
         setInterval(() => {
+            if (document.hidden) return;
             this.refreshVisibleData();
             this.checkMonitor();
             this.refreshFocusMode();

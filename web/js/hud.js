@@ -21,8 +21,11 @@ const HUD = {
 
     init() {
         this.refresh();
-        // Poll every 30 seconds; no push channel yet.
-        this.refreshIntervalId = setInterval(() => this.refresh(), 30000);
+        // Poll every 30 seconds while the tab is visible; no push channel yet.
+        // Returning to the tab refreshes right away (below).
+        this.refreshIntervalId = setInterval(() => {
+            if (!document.hidden) this.refresh();
+        }, 30000);
         window.addEventListener('focus', () => this.refresh());
         document.addEventListener('visibilitychange', () => {
             if (!document.hidden) this.refresh();
