@@ -23,6 +23,9 @@ from .config import Settings
 from .errors import ApiError
 
 _JWKS_TTL_SECONDS: Final = 3600
+# After a key rotation, tokens arrive signed with a kid we haven't cached.
+# Refetch for those, but at most this often so junk kids can't hammer Supabase.
+_JWKS_MIN_REFETCH_SECONDS: Final = 60
 _ALLOWED_ALGS: Final = ("RS256", "RS384", "RS512", "ES256", "ES384", "ES512", "EdDSA")
 
 _cache_lock = threading.Lock()
@@ -37,14 +40,46 @@ def _fetch_jwks(url: str) -> dict:
         return resp.json()
 
 
-def _get_jwks(url: str) -> dict:
+def _get_jwks(url: str, *, refresh: bool = False) -> dict:
+    """Cached JWKS. ``refresh`` refetches unless the cache is under a minute old.
+
+    Runs in FastAPI's threadpool (all auth dependencies are sync), so the
+    blocking fetch never stalls the event loop.
+    """
     global _cached_jwks, _cached_at
     with _cache_lock:
-        if _cached_jwks and (time.time() - _cached_at) < _JWKS_TTL_SECONDS:
+        age = time.time() - _cached_at
+        fresh_enough = age < (_JWKS_MIN_REFETCH_SECONDS if refresh else _JWKS_TTL_SECONDS)
+        if _cached_jwks and fresh_enough:
             return _cached_jwks
         _cached_jwks = _fetch_jwks(url)
         _cached_at = time.time()
         return _cached_jwks
+
+
+def _has_kid(jwks: dict, token: str) -> bool:
+    try:
+        kid = jwt.get_unverified_header(token).get("kid")
+    except jwt.PyJWTError:
+        return True  # malformed; let decode report it
+    return any(jwk.get("kid") == kid for jwk in jwks.get("keys", []))
+
+
+def expected_issuer(settings: Settings) -> str | None:
+    """Supabase signs ``iss`` as ``https://<project>.supabase.co/auth/v1``.
+
+    ``SUPABASE_JWT_ISSUER`` wins; otherwise it's derived from the JWKS URL
+    (the keys come from the same auth server), then from ``SUPABASE_URL``.
+    """
+    if settings.supabase_jwt_issuer:
+        return settings.supabase_jwt_issuer.rstrip("/")
+    jwks_url = settings.supabase_jwt_jwks_url or ""
+    marker = "/auth/v1"
+    if marker in jwks_url:
+        return jwks_url[: jwks_url.index(marker) + len(marker)]
+    if settings.supabase_url:
+        return settings.supabase_url.rstrip("/") + marker
+    return None
 
 
 def _reset_cache_for_tests() -> None:
@@ -86,6 +121,9 @@ def resolve_supabase_user_id(request: Request) -> str:
     token = header.split(" ", 1)[1].strip()
 
     jwks = _get_jwks(settings.supabase_jwt_jwks_url)
+    if not _has_kid(jwks, token):
+        jwks = _get_jwks(settings.supabase_jwt_jwks_url, refresh=True)
+    issuer = expected_issuer(settings)
     try:
         key, alg = _signing_key_and_alg(token, jwks)
         claims = jwt.decode(
@@ -93,6 +131,8 @@ def resolve_supabase_user_id(request: Request) -> str:
             key=key,
             algorithms=[alg],
             audience=settings.supabase_jwt_audience,
+            issuer=issuer,
+            options={"require": ["exp", "sub"] + (["iss"] if issuer else [])},
         )
     except jwt.PyJWTError as exc:
         raise ApiError(f"invalid token: {exc}", status_code=401)

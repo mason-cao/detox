@@ -24,13 +24,14 @@ from api.app.errors import ApiError, api_error_handler
 
 _KID = "test-kid-1"
 _AUDIENCE = "authenticated"
+_ISSUER = "https://example.supabase.co/auth/v1"
 
 
 def _generate_keypair():
     return rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
-def _jwk_from_public(public_key) -> dict[str, str]:
+def _jwk_from_public(public_key, kid: str = _KID) -> dict[str, str]:
     numbers = public_key.public_numbers()
 
     def _b64(value: int) -> str:
@@ -44,19 +45,27 @@ def _jwk_from_public(public_key) -> dict[str, str]:
         "kty": "RSA",
         "alg": "RS256",
         "use": "sig",
-        "kid": _KID,
+        "kid": kid,
         "n": _b64(numbers.n),
         "e": _b64(numbers.e),
     }
 
 
-def _sign_token(private_key, claims: dict[str, Any]) -> str:
+def _sign_token(private_key, claims: dict[str, Any], kid: str = _KID) -> str:
     pem = private_key.private_bytes(
         encoding=serialization.Encoding.PEM,
         format=serialization.PrivateFormat.PKCS8,
         encryption_algorithm=serialization.NoEncryption(),
     )
-    return jwt.encode(claims, pem, algorithm="RS256", headers={"kid": _KID})
+    # Supabase always signs iss; tests that need it absent pass iss=None.
+    claims = {"iss": _ISSUER, **claims}
+    claims = {k: v for k, v in claims.items() if v is not None}
+    return jwt.encode(claims, pem, algorithm="RS256", headers={"kid": kid})
+
+
+def _claims(**extra) -> dict[str, Any]:
+    now = int(time.time())
+    return {"sub": str(uuid.uuid4()), "aud": _AUDIENCE, "iat": now, "exp": now + 600, **extra}
 
 
 @pytest.fixture
@@ -217,3 +226,53 @@ def test_supabase_mode_without_jwks_url_returns_500():
     client = TestClient(app, raise_server_exceptions=False)
     resp = client.get("/whoami", headers={"Authorization": "Bearer x"})
     assert resp.status_code == 500
+
+
+def test_wrong_issuer_rejected(keypair):
+    token = _sign_token(keypair, _claims(iss="https://attacker.supabase.co/auth/v1"))
+    client, _ = _client_with_settings()
+    resp = client.get("/whoami", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 401
+
+
+def test_missing_issuer_rejected(keypair):
+    token = _sign_token(keypair, _claims(iss=None))
+    client, _ = _client_with_settings()
+    resp = client.get("/whoami", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 401
+
+
+def test_issuer_derived_from_jwks_url():
+    settings = Settings(
+        supabase_url=None,
+        supabase_jwt_jwks_url="https://abc.supabase.co/auth/v1/.well-known/jwks.json",
+    )
+    assert supabase_auth.expected_issuer(settings) == "https://abc.supabase.co/auth/v1"
+    explicit = Settings(supabase_jwt_issuer="https://auth.example.com/auth/v1/")
+    assert supabase_auth.expected_issuer(explicit) == "https://auth.example.com/auth/v1"
+
+
+def test_rotated_key_is_refetched_once_cache_is_a_minute_old(monkeypatch, keypair):
+    new_key = _generate_keypair()
+    old_jwks = {"keys": [_jwk_from_public(keypair.public_key())]}
+    new_jwks = {"keys": [_jwk_from_public(new_key.public_key(), kid="rotated")]}
+    fetches = []
+
+    def fetch(url):
+        fetches.append(url)
+        return old_jwks if len(fetches) == 1 else new_jwks
+
+    monkeypatch.setattr(supabase_auth, "_fetch_jwks", fetch)
+    client, _ = _client_with_settings()
+
+    ok = _sign_token(keypair, _claims())
+    assert client.get("/whoami", headers={"Authorization": f"Bearer {ok}"}).status_code == 200
+
+    rotated = _sign_token(new_key, _claims(), kid="rotated")
+    # The cache is fresh: an unknown kid doesn't trigger a refetch yet.
+    assert client.get("/whoami", headers={"Authorization": f"Bearer {rotated}"}).status_code == 401
+    assert len(fetches) == 1
+
+    monkeypatch.setattr(supabase_auth, "_cached_at", time.time() - 120)
+    assert client.get("/whoami", headers={"Authorization": f"Bearer {rotated}"}).status_code == 200
+    assert len(fetches) == 2

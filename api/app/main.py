@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -40,8 +41,18 @@ async def _lifespan(app: FastAPI):
         dispose_engine(app)
 
 
-async def unexpected_error_handler(_request, exc: Exception) -> JSONResponse:
-    return JSONResponse({"error": str(exc)}, status_code=500)
+logger = logging.getLogger("detox.api")
+
+
+async def unexpected_error_handler(request, exc: Exception) -> JSONResponse:
+    # The details go to the server log, never to the client.
+    logger.error(
+        "unhandled error on %s %s",
+        request.method,
+        request.url.path,
+        exc_info=(type(exc), exc, exc.__traceback__),
+    )
+    return JSONResponse({"error": "internal server error"}, status_code=500)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -51,9 +62,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title=settings.service_name,
         version=settings.version,
         summary="Hosted API for Detox's hybrid local-agent and web dashboard architecture.",
-        openapi_url="/openapi.json",
-        docs_url="/docs",
-        redoc_url="/redoc",
+        openapi_url="/openapi.json" if settings.docs_enabled else None,
+        docs_url="/docs" if settings.docs_enabled else None,
+        redoc_url="/redoc" if settings.docs_enabled else None,
         lifespan=_lifespan,
     )
     app.state.settings = settings

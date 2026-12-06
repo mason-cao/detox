@@ -30,6 +30,7 @@ class Settings:
     supabase_url: str | None = None
     supabase_jwt_jwks_url: str | None = None
     supabase_jwt_audience: str = "authenticated"
+    supabase_jwt_issuer: str | None = None
     database_url: str | None = None
     db_pool_size: int = 5
     db_max_overflow: int = 5
@@ -40,6 +41,9 @@ class Settings:
     redis_url: str | None = None
     ingest_rate_limit_per_minute: int = 60
     rules_etag_cache_ttl_seconds: int = 30
+    pair_claim_rate_limit_per_minute: int = 10
+    pair_claim_global_limit_per_minute: int = 300
+    docs_enabled: bool = False
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -62,6 +66,7 @@ class Settings:
             supabase_jwt_audience=os.getenv(
                 "SUPABASE_JWT_AUD", cls.supabase_jwt_audience
             ),
+            supabase_jwt_issuer=_env_or_none("SUPABASE_JWT_ISSUER"),
             database_url=_env_or_none("DETOX_DATABASE_URL"),
             db_pool_size=int(os.getenv("DETOX_DB_POOL_SIZE", cls.db_pool_size)),
             db_max_overflow=int(
@@ -96,4 +101,19 @@ class Settings:
                     cls.rules_etag_cache_ttl_seconds,
                 )
             ),
+            pair_claim_rate_limit_per_minute=int(
+                os.getenv(
+                    "DETOX_PAIR_CLAIM_RATE_LIMIT_PER_MINUTE",
+                    cls.pair_claim_rate_limit_per_minute,
+                )
+            ),
+            pair_claim_global_limit_per_minute=int(
+                os.getenv(
+                    "DETOX_PAIR_CLAIM_GLOBAL_LIMIT_PER_MINUTE",
+                    cls.pair_claim_global_limit_per_minute,
+                )
+            ),
+            # Interactive docs and the OpenAPI schema stay off unless asked
+            # for; the deployed service shouldn't publish its route map.
+            docs_enabled=os.getenv("API_DOCS", "").strip().lower() in {"1", "true", "yes", "on"},
         )

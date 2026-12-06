@@ -19,7 +19,9 @@ from .validation import validate_date
 _DATE_QUERY_FIELDS = ("date", "week_start", "start", "end")
 
 
-async def api_request_setup(request: Request) -> None:
+def api_request_setup(request: Request) -> None:
+    # Sync on purpose: FastAPI runs it in the threadpool, so a JWKS fetch
+    # inside resolve_user_id can't block the event loop.
     # Device tokens live on a Mac and only drive the agent endpoints under
     # /v1 (ingest, rules, heartbeat, balances). They can't read or change
     # account data, and they can't delete the account.
