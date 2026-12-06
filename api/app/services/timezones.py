@@ -15,6 +15,9 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 TIMEZONE_SETTING = "timezone"
+# "manual" once the user picks a zone in the dashboard; the Mac's reports
+# are ignored until they switch back to automatic.
+TIMEZONE_SOURCE_SETTING = "timezone_source"
 
 
 def parse_zone(name: object) -> ZoneInfo | None:
@@ -47,8 +50,17 @@ def user_yesterday(session: Session, *, user_id: str) -> str:
 
 
 def remember_zone(session: Session, *, user_id: str, name: object) -> bool:
-    """Store the agent-reported zone if valid and changed. Returns True if written."""
+    """Store the agent-reported zone if valid and changed. Returns True if written.
+
+    Skipped when the user has pinned a zone by hand.
+    """
     if parse_zone(name) is None:
+        return False
+    pinned = session.execute(
+        text("SELECT 1 FROM settings WHERE user_id = :uid AND key = :key AND value = 'manual'"),
+        {"uid": user_id, "key": TIMEZONE_SOURCE_SETTING},
+    ).first()
+    if pinned:
         return False
     result = session.execute(
         text(

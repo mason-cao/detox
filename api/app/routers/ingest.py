@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
 from ..auth import require_device_jwt
+from ..body import INVALID_JSON, json_body
 from ..db import db_session
 from ..device_auth import DeviceIdentity
 from ..errors import ApiError
@@ -47,17 +48,17 @@ def _list_or_empty(value, name: str) -> list:
 
 
 @router.post("/ingest", summary="Batch upload agent-collected rows")
-async def ingest(
+def ingest(
     request: Request,
     identity: DeviceIdentity = Depends(require_device_jwt),
     session: Session = Depends(db_session),
+    raw_body: object = Depends(json_body),
 ) -> dict:
     settings = request.app.state.settings
 
-    try:
-        payload = await request.json()
-    except ValueError:
+    if raw_body is INVALID_JSON:
         raise ApiError("body must be JSON", status_code=400)
+    payload = raw_body
     if not isinstance(payload, dict):
         raise ApiError("body must be a JSON object", status_code=400)
 
@@ -99,4 +100,6 @@ async def ingest(
         rewards_service.run_milestone_rollup(session, user_id=identity.user_id)
         rewards_service.recompute_balances(session, user_id=identity.user_id)
 
-    return {"accepted": counts.as_dict()}
+    # ``features`` tells the agent what this server understands; agents only
+    # switch to per-minute usage buckets once they've seen "usage_buckets".
+    return {"accepted": counts.as_dict(), "features": ["usage_buckets"]}

@@ -27,6 +27,32 @@ def etag_cache_key(user_id: str) -> str:
     return f"rules:etag:{user_id}"
 
 
+def _schedule_fields(days, start, end) -> dict[str, Any]:
+    """Schedule columns for the payload; left out when the rule always applies.
+
+    Leaving them out keeps the etag of unscheduled rule sets unchanged, so
+    Macs don't refetch everything after this field was added.
+    """
+    if not days:
+        return {}
+    return {"schedule_days": days, "schedule_start": start, "schedule_end": end}
+
+
+def _import_schedule(row: dict) -> tuple:
+    """A schedule from an agent's import row; invalid ones import as always."""
+    from agent import schedules
+
+    days = row.get("schedule_days")
+    if not days:
+        return None, None, None
+    try:
+        return schedules.normalize(
+            {"days": days, "start": row.get("schedule_start"), "end": row.get("schedule_end")}
+        )
+    except schedules.ScheduleError:
+        return None, None, None
+
+
 def get_rules_payload(session: Session, *, user_id: str) -> dict[str, Any]:
     """Return the user's blocks, category blocks, goals, and settings.
 
@@ -39,10 +65,12 @@ def get_rules_payload(session: Session, *, user_id: str) -> dict[str, Any]:
             "app_name": row[0],
             "block_type": row[1],
             "daily_limit_minutes": row[2],
+            **_schedule_fields(row[3], row[4], row[5]),
         }
         for row in session.execute(
             text(
-                "SELECT app_name, block_type, daily_limit_minutes "
+                "SELECT app_name, block_type, daily_limit_minutes, "
+                "schedule_days, schedule_start, schedule_end "
                 "FROM app_blocks WHERE user_id = :user_id ORDER BY app_name"
             ),
             {"user_id": user_id},
@@ -50,10 +78,11 @@ def get_rules_payload(session: Session, *, user_id: str) -> dict[str, Any]:
     ]
 
     category_blocks = [
-        {"category_name": row[0], "active": bool(row[1])}
+        {"category_name": row[0], "active": bool(row[1]), **_schedule_fields(row[2], row[3], row[4])}
         for row in session.execute(
             text(
-                "SELECT category_name, active FROM category_blocks "
+                "SELECT category_name, active, schedule_days, schedule_start, schedule_end "
+                "FROM category_blocks "
                 "WHERE user_id = :user_id AND active = 1 ORDER BY category_name"
             ),
             {"user_id": user_id},
@@ -148,11 +177,14 @@ def import_rules(session: Session, *, user_id: str, payload: dict[str, Any]) -> 
         app_name = row.get("app_name")
         if not isinstance(app_name, str) or not app_name.strip():
             continue
+        days, start, end = _import_schedule(row)
         result = session.execute(
             text(
                 """
-                INSERT INTO app_blocks (user_id, app_name, block_type, daily_limit_minutes)
-                VALUES (:user_id, :app_name, 'blocked', :limit)
+                INSERT INTO app_blocks
+                    (user_id, app_name, block_type, daily_limit_minutes,
+                     schedule_days, schedule_start, schedule_end)
+                VALUES (:user_id, :app_name, 'blocked', :limit, :days, :start, :end)
                 ON CONFLICT (user_id, app_name) DO NOTHING
                 """
             ),
@@ -160,6 +192,9 @@ def import_rules(session: Session, *, user_id: str, payload: dict[str, Any]) -> 
                 "user_id": user_id,
                 "app_name": app_name.strip(),
                 "limit": _positive_int_or_none(row.get("daily_limit_minutes")),
+                "days": days,
+                "start": start,
+                "end": end,
             },
         )
         imported["blocks"] += result.rowcount or 0
@@ -168,15 +203,17 @@ def import_rules(session: Session, *, user_id: str, payload: dict[str, Any]) -> 
         name = row.get("category_name") if isinstance(row, dict) else None
         if not isinstance(name, str) or not name.strip():
             continue
+        days, start, end = _import_schedule(row)
         result = session.execute(
             text(
                 """
-                INSERT INTO category_blocks (user_id, category_name, active)
-                VALUES (:user_id, :name, 1)
+                INSERT INTO category_blocks
+                    (user_id, category_name, active, schedule_days, schedule_start, schedule_end)
+                VALUES (:user_id, :name, 1, :days, :start, :end)
                 ON CONFLICT (user_id, category_name) DO NOTHING
                 """
             ),
-            {"user_id": user_id, "name": name.strip()},
+            {"user_id": user_id, "name": name.strip(), "days": days, "start": start, "end": end},
         )
         imported["category_blocks"] += result.rowcount or 0
 

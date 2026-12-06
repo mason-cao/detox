@@ -5,6 +5,9 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
+from agent import schedules
+
+from ..body import INVALID_JSON, json_body
 from ..db import db_session
 from ..dependencies import api_request_setup
 from ..errors import ApiError
@@ -26,22 +29,27 @@ _BLOCK_TYPES = {"blocked", "whitelisted"}
 
 
 @router.get("/blocks", summary="List active app blocks")
-async def list_blocks(
+def list_blocks(
     request: Request,
     session: Session = Depends(db_session),
 ) -> list[dict]:
     return blocks_service.list_blocks(session, user_id=request.state.user_id)
 
 
+def _schedule(body: dict) -> tuple:
+    try:
+        return schedules.normalize(body.get("schedule"))
+    except schedules.ScheduleError as exc:
+        raise ApiError(str(exc)) from None
+
+
 @router.post("/blocks", status_code=201, summary="Add or update an app block")
-async def add_block(
+def add_block(
     request: Request,
     session: Session = Depends(db_session),
+    raw_body: object = Depends(json_body),
 ) -> dict[str, bool]:
-    try:
-        payload = await request.json()
-    except ValueError:
-        payload = None
+    payload = None if raw_body is INVALID_JSON else raw_body
     body = require_json_object(payload)
 
     app_name = require_text(body, "app_name")
@@ -49,6 +57,7 @@ async def add_block(
     if block_type not in _BLOCK_TYPES:
         raise ApiError("Invalid block_type")
     daily_limit_minutes = optional_positive_int(body, "daily_limit_minutes")
+    schedule = _schedule(body) if block_type == "blocked" else (None, None, None)
 
     blocks_service.add_block(
         session,
@@ -56,13 +65,14 @@ async def add_block(
         app_name=app_name,
         block_type=block_type,
         daily_limit_minutes=daily_limit_minutes,
+        schedule=schedule,
     )
     rules_service.bust_for_request(request)
     return {"ok": True}
 
 
 @router.delete("/blocks/{app_name}", summary="Remove an app block")
-async def remove_block(
+def remove_block(
     app_name: str,
     request: Request,
     session: Session = Depends(db_session),
@@ -75,7 +85,7 @@ async def remove_block(
 
 
 @router.get("/category-blocks", summary="List active category blocks")
-async def list_category_blocks(
+def list_category_blocks(
     request: Request,
     session: Session = Depends(db_session),
 ) -> list[dict]:
@@ -83,20 +93,19 @@ async def list_category_blocks(
 
 
 @router.post("/category-blocks", status_code=201, summary="Add a category block")
-async def add_category_block(
+def add_category_block(
     request: Request,
     session: Session = Depends(db_session),
+    raw_body: object = Depends(json_body),
 ) -> dict[str, bool]:
-    try:
-        payload = await request.json()
-    except ValueError:
-        payload = None
+    payload = None if raw_body is INVALID_JSON else raw_body
     body = require_json_object(payload)
     category_name = require_text(body, "category_name")
     blocks_service.add_category_block(
         session,
         user_id=request.state.user_id,
         category_name=category_name,
+        schedule=_schedule(body),
     )
     rules_service.bust_for_request(request)
     return {"ok": True}
@@ -106,7 +115,7 @@ async def add_category_block(
     "/category-blocks/{category_name}",
     summary="Remove a category block",
 )
-async def remove_category_block(
+def remove_category_block(
     category_name: str,
     request: Request,
     session: Session = Depends(db_session),

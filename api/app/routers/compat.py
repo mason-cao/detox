@@ -23,6 +23,7 @@ from agent.config import (
     SESSION_GAP_THRESHOLD,
 )
 
+from ..body import INVALID_JSON, json_body
 from ..db import db_session
 from ..dependencies import api_request_setup
 from ..errors import ApiError
@@ -47,7 +48,7 @@ router = APIRouter(
 
 
 @router.get("/dashboard/now", summary="Latest tracked app for the user")
-async def dashboard_now(
+def dashboard_now(
     request: Request,
     session: Session = Depends(db_session),
 ) -> dict[str, object]:
@@ -73,7 +74,7 @@ _MONITOR_FRESH_SECONDS = 15 * 60  # one /v1/ingest cycle is 5 min, allow 3×
 
 
 @router.get("/status", summary="Aggregate monitor status across the user's devices")
-async def status(
+def status(
     request: Request,
     session: Session = Depends(db_session),
 ) -> dict[str, object]:
@@ -109,7 +110,7 @@ async def status(
 def _daily_total(session: Session, *, user_id: str, date: str) -> float:
     row = session.execute(
         text(
-            f"SELECT COUNT(*) * {float(POLL_INTERVAL)} / 60.0 AS minutes "
+            f"SELECT COALESCE(SUM(samples), 0) * {float(POLL_INTERVAL)} / 60.0 AS minutes "
             "FROM app_usage WHERE user_id = :user_id AND date = :d"
         ),
         {"user_id": user_id, "d": date},
@@ -117,8 +118,46 @@ def _daily_total(session: Session, *, user_id: str, date: str) -> float:
     return round(float(row[0] or 0), 1)
 
 
+def _usage_runs(rows) -> tuple[float, float, dict[str, float]]:
+    """Longest continuous use, longest gap, and seconds per app.
+
+    Rows are either single polls (``samples == 1``) or per-minute buckets
+    starting on the minute. A bucket only says how many polls landed in that
+    minute, not when, so the gap after it counts as continuous use as long as
+    it fits in the part of the minute the bucket doesn't account for. Single
+    polls keep the original rule: a gap over ``SESSION_GAP_THRESHOLD``
+    seconds ends the run.
+    """
+    longest_session = longest_detox = 0.0
+    most_used: dict[str, float] = {}
+    run_start = covered_until = None
+    slack = tail = 0.0
+    for row in rows:
+        ts = float(row.timestamp)
+        samples = int(getattr(row, "samples", 1) or 1)
+        span = samples * POLL_INTERVAL
+        most_used[row.app_name] = most_used.get(row.app_name, 0.0) + span
+        if run_start is None:
+            run_start = ts
+        else:
+            gap = ts - covered_until
+            if gap > slack:
+                longest_session = max(longest_session, covered_until - run_start + tail)
+                longest_detox = max(longest_detox, gap)
+                run_start = ts
+        if samples > 1:
+            end, row_slack, row_tail = ts + span, SESSION_GAP_THRESHOLD + 60 - span, 0.0
+        else:
+            end, row_slack, row_tail = ts, SESSION_GAP_THRESHOLD, POLL_INTERVAL
+        if covered_until is None or end >= covered_until:
+            covered_until, slack, tail = end, row_slack, row_tail
+    if run_start is not None:
+        longest_session = max(longest_session, covered_until - run_start + tail)
+    return longest_session, longest_detox, most_used
+
+
 @router.get("/stats/daily", summary="Daily statistics")
-async def stats_daily(
+def stats_daily(
     request: Request,
     date: str | None = Query(default=None),
     session: Session = Depends(db_session),
@@ -154,42 +193,12 @@ async def stats_daily(
 
     usage_rows = session.execute(
         text(
-            "SELECT timestamp, app_name FROM app_usage "
-            "WHERE user_id = :user_id AND date = :d ORDER BY timestamp"
+            "SELECT timestamp, app_name, samples FROM app_usage "
+            "WHERE user_id = :user_id AND date = :d ORDER BY timestamp, app_name"
         ),
         {"user_id": request.state.user_id, "d": selected},
     ).all()
-
-    longest_session = 0.0
-    longest_detox = 0.0
-    most_used: dict[str, float] = {}
-    run_start = None
-    previous_timestamp = None
-
-    for row in usage_rows:
-        ts = float(row.timestamp)
-        app = row.app_name
-        most_used[app] = most_used.get(app, 0.0) + POLL_INTERVAL
-
-        if run_start is None:
-            run_start = ts
-        elif previous_timestamp is not None:
-            gap = ts - previous_timestamp
-            if gap > SESSION_GAP_THRESHOLD:
-                longest_session = max(
-                    longest_session,
-                    previous_timestamp - run_start + POLL_INTERVAL,
-                )
-                run_start = ts
-                if gap > longest_detox:
-                    longest_detox = gap
-        previous_timestamp = ts
-
-    if run_start is not None and previous_timestamp is not None:
-        longest_session = max(
-            longest_session,
-            previous_timestamp - run_start + POLL_INTERVAL,
-        )
+    longest_session, longest_detox, most_used = _usage_runs(usage_rows)
 
     most_used_app = max(most_used, key=most_used.get) if most_used else None
 
@@ -206,7 +215,7 @@ async def stats_daily(
 
 
 @router.get("/stats/weekly", summary="Weekly statistics")
-async def stats_weekly(
+def stats_weekly(
     request: Request,
     week_start: str | None = Query(default=None),
     session: Session = Depends(db_session),
@@ -242,11 +251,38 @@ async def stats_weekly(
     }
 
 
+@router.get("/stats/compare", summary="This week against last week")
+def stats_compare(
+    request: Request,
+    end: str | None = Query(default=None),
+    session: Session = Depends(db_session),
+) -> dict[str, object]:
+    from agent import weekly
+
+    end_date = validate_date(end or user_today(session, user_id=request.state.user_id), "end")
+    this_start, _end, last_start, last_end = weekly.week_bounds(end_date)
+    rows = session.execute(
+        text(
+            f"SELECT date, app_name, COALESCE(SUM(samples), 0) * {float(POLL_INTERVAL)} / 60.0 AS minutes "
+            "FROM app_usage WHERE user_id = :user_id AND date >= :start AND date <= :end "
+            "GROUP BY date, app_name"
+        ),
+        {"user_id": request.state.user_id, "start": last_start, "end": end_date},
+    ).all()
+    return weekly.build_week_comparison(
+        [(r.date, r.app_name, float(r.minutes or 0)) for r in rows],
+        this_start=this_start,
+        end_date=end_date,
+        last_start=last_start,
+        last_end=last_end,
+    )
+
+
 # ── Rewards (read) ───────────────────────────────────────────────────
 
 
 @router.get("/rewards/balance", summary="Current sunlight + starshard balance")
-async def rewards_balance(
+def rewards_balance(
     request: Request,
     session: Session = Depends(db_session),
 ) -> dict:
@@ -255,7 +291,7 @@ async def rewards_balance(
 
 
 @router.get("/rewards/awards", summary="Milestone history")
-async def rewards_awards(
+def rewards_awards(
     request: Request,
     session: Session = Depends(db_session),
 ) -> list[dict]:
@@ -271,7 +307,7 @@ async def market_catalog() -> list[dict]:
 
 
 @router.get("/market/inventory", summary="Owned market items")
-async def market_inventory(
+def market_inventory(
     request: Request,
     session: Session = Depends(db_session),
 ) -> list[dict]:
@@ -281,14 +317,12 @@ async def market_inventory(
 
 
 @router.post("/market/buy", summary="Spend on a market item")
-async def market_buy(
+def market_buy(
     request: Request,
     session: Session = Depends(db_session),
+    raw_body: object = Depends(json_body),
 ) -> dict[str, object]:
-    try:
-        payload = await request.json()
-    except ValueError:
-        payload = None
+    payload = None if raw_body is INVALID_JSON else raw_body
     body = require_json_object(payload)
     item_key = require_text(body, "item_key")
     balance = rewards_service.spend_item(
@@ -298,14 +332,12 @@ async def market_buy(
 
 
 @router.post("/market/refund", summary="Refund a previously-bought item")
-async def market_refund(
+def market_refund(
     request: Request,
     session: Session = Depends(db_session),
+    raw_body: object = Depends(json_body),
 ) -> dict[str, object]:
-    try:
-        payload = await request.json()
-    except ValueError:
-        payload = None
+    payload = None if raw_body is INVALID_JSON else raw_body
     body = require_json_object(payload)
     inventory_id = require_text(body, "inventory_id")
     balance = rewards_service.refund_inventory(
@@ -328,7 +360,7 @@ async def focus_mode_enable() -> dict[str, bool]:
 
 
 @router.post("/focus-mode/disable", summary="Turn off Focus Mode")
-async def focus_mode_disable(
+def focus_mode_disable(
     request: Request,
     session: Session = Depends(db_session),
 ) -> dict[str, bool]:

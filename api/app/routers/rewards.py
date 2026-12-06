@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
 from ..auth import require_user_jwt, resolve_user_id
+from ..body import INVALID_JSON, json_body
 from ..db import db_session
 from ..errors import ApiError
 from ..services import rewards as rewards_service
@@ -33,7 +34,7 @@ def _require_any_user(request: Request) -> str:
 
 
 @router.get("/rewards/balances", summary="Current Sunlight + Starshard balances")
-async def get_balances(
+def get_balances(
     user_id: str = Depends(_require_any_user),
     session: Session = Depends(db_session),
 ) -> dict:
@@ -42,15 +43,13 @@ async def get_balances(
 
 
 @router.post("/rewards/spend", summary="Buy a market item")
-async def post_spend(
+def post_spend(
     request: Request,
     user_id: str = Depends(require_user_jwt),
     session: Session = Depends(db_session),
+    raw_body: object = Depends(json_body),
 ) -> dict:
-    try:
-        payload = await request.json()
-    except ValueError:
-        payload = None
+    payload = None if raw_body is INVALID_JSON else raw_body
     body = require_json_object(payload)
     item_key = require_text(body, "item_key")
 
@@ -61,15 +60,13 @@ async def post_spend(
 
 
 @router.post("/rewards/refund", summary="Refund a previously bought item")
-async def post_refund(
+def post_refund(
     request: Request,
     user_id: str = Depends(require_user_jwt),
     session: Session = Depends(db_session),
+    raw_body: object = Depends(json_body),
 ) -> dict:
-    try:
-        payload = await request.json()
-    except ValueError:
-        payload = None
+    payload = None if raw_body is INVALID_JSON else raw_body
     body = require_json_object(payload)
     inventory_id = require_text(body, "inventory_id")
 
@@ -80,7 +77,7 @@ async def post_refund(
 
 
 @router.get("/rewards/inventory", summary="Items currently owned by the user")
-async def get_inventory(
+def get_inventory(
     user_id: str = Depends(require_user_jwt),
     session: Session = Depends(db_session),
 ) -> list[dict]:
@@ -93,7 +90,7 @@ async def get_catalog() -> list[dict]:
 
 
 @router.get("/milestones", summary="Hall of Honor — milestones in reverse order")
-async def get_milestones(
+def get_milestones(
     user_id: str = Depends(require_user_jwt),
     session: Session = Depends(db_session),
 ) -> list[dict]:

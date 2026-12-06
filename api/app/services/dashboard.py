@@ -17,7 +17,15 @@ from sqlalchemy.orm import Session
 # poll-interval / 60. If the agent's poll cadence ever changes, update
 # this in lock-step with ``agent.config.POLL_INTERVAL``.
 _POLL_INTERVAL_SECONDS = 2.0
-_USAGE_MINUTES_SQL = f"COUNT(*) * {_POLL_INTERVAL_SECONDS} / 60.0"
+# Each row stands for ``samples`` polls (1 for old per-poll rows).
+def _zone_name(session: Session, *, user_id: str) -> str:
+    """IANA name for the user's zone; hours are bucketed in local time."""
+    from .timezones import user_tz
+
+    return getattr(user_tz(session, user_id=user_id), "key", "UTC")
+
+
+_USAGE_MINUTES_SQL = f"COALESCE(SUM(samples), 0) * {_POLL_INTERVAL_SECONDS} / 60.0"
 
 
 def _daily_total(session: Session, *, user_id: str, date: str) -> float:
@@ -62,7 +70,7 @@ def _hourly_breakdown(session: Session, *, user_id: str, date: str) -> dict[int,
     rows = session.execute(
         text(
             f"""
-            SELECT EXTRACT(HOUR FROM to_timestamp(timestamp))::int AS hour,
+            SELECT EXTRACT(HOUR FROM to_timestamp(timestamp) AT TIME ZONE :tz)::int AS hour,
                    {_USAGE_MINUTES_SQL} AS minutes
             FROM app_usage
             WHERE user_id = :user_id AND date = :d
@@ -70,7 +78,7 @@ def _hourly_breakdown(session: Session, *, user_id: str, date: str) -> dict[int,
             ORDER BY hour
             """
         ),
-        {"user_id": user_id, "d": date},
+        {"user_id": user_id, "d": date, "tz": _zone_name(session, user_id=user_id)},
     ).all()
     result = {i: 0.0 for i in range(24)}
     for row in rows:

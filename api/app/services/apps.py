@@ -9,7 +9,8 @@ from sqlalchemy.orm import Session
 
 
 _POLL_INTERVAL_SECONDS = 2.0
-_USAGE_MINUTES_SQL = f"COUNT(*) * {_POLL_INTERVAL_SECONDS} / 60.0"
+# Each row stands for ``samples`` polls (1 for old per-poll rows).
+_USAGE_MINUTES_SQL = f"COALESCE(SUM(samples), 0) * {_POLL_INTERVAL_SECONDS} / 60.0"
 
 
 def list_apps(session: Session, *, user_id: str) -> list[dict]:

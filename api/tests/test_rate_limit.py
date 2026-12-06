@@ -173,3 +173,44 @@ def test_etag_cache_busts_after_invalidate(monkeypatch):
 
     rules_service.invalidate_etag(app_stub, user_id)
     assert redis_client.cache_get(client, cache_key) is None
+
+
+def test_pair_claim_is_rate_limited_per_address():
+    from fastapi.testclient import TestClient
+
+    from api.app.main import create_app
+
+    app = create_app()
+    app.state.redis = _FakeRedis()
+    client = TestClient(app, raise_server_exceptions=False)
+
+    headers = {"X-Forwarded-For": "198.51.100.7"}
+    statuses = [
+        client.post("/v1/devices/pair-claim", json={"code": "AAAAAA", "device_name": "x"}, headers=headers).status_code
+        for _ in range(12)
+    ]
+    # No database here, so allowed attempts fail with 503; the limit kicks in after 10.
+    assert statuses[:10] == [503] * 10
+    assert statuses[10:] == [429, 429]
+
+    # Another address still gets through.
+    other = client.post(
+        "/v1/devices/pair-claim",
+        json={"code": "AAAAAA", "device_name": "x"},
+        headers={"X-Forwarded-For": "203.0.113.9"},
+    )
+    assert other.status_code == 503
+
+
+def test_client_ip_uses_the_last_forwarded_hop():
+    from starlette.requests import Request
+
+    from api.app.rate_limit import client_ip
+
+    scope = {
+        "type": "http",
+        "headers": [(b"x-forwarded-for", b"6.6.6.6, 198.51.100.7")],
+        "client": ("10.0.0.1", 1234),
+    }
+    assert client_ip(Request(scope)) == "198.51.100.7"
+    assert client_ip(Request({"type": "http", "headers": [], "client": ("10.0.0.1", 1)})) == "10.0.0.1"

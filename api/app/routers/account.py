@@ -27,6 +27,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from ..body import INVALID_JSON, json_body
 from ..db import db_session
 from ..dependencies import api_request_setup
 from ..errors import ApiError
@@ -68,7 +69,7 @@ def _row_to_jsonable(row) -> dict:
 
 
 @router.get("/export/full", summary="Download every cloud row tied to this account")
-async def export_full(
+def export_full(
     request: Request,
     session: Session = Depends(db_session),
 ) -> dict:
@@ -91,14 +92,14 @@ async def export_full(
 
 
 @router.post("/data/delete", summary="Wipe every row tied to this account")
-async def delete_account_data(
+def delete_account_data(
     request: Request,
     session: Session = Depends(db_session),
+    raw_body: object = Depends(json_body),
 ) -> dict:
-    try:
-        raw = await request.json()
-    except ValueError:
+    if raw_body is INVALID_JSON:
         raise ApiError("Expected a JSON object", status_code=400)
+    raw = raw_body
     body = require_json_object(raw)
     if body.get("confirmation") != "DELETE":
         raise ApiError(

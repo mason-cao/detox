@@ -62,6 +62,22 @@ def _require_float(row: dict, key: str) -> float:
     return float(value)
 
 
+MAX_SAMPLES_PER_ROW = 120  # a minute is 30 polls; leave room for clock drift
+
+
+def _require_samples(row: dict) -> int:
+    value = row.get("samples", 1)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ApiError("row has invalid 'samples'", status_code=400)
+    if not 1 <= value <= MAX_SAMPLES_PER_ROW:
+        raise ApiError("row has invalid 'samples'", status_code=400)
+    return value
+
+
+# One statement per kind: rows go in as parallel arrays through unnest(),
+# so a 500-row batch is one round trip instead of 500.
+
+
 def insert_sessions(
     session: Session,
     *,
@@ -69,38 +85,48 @@ def insert_sessions(
     device_id: str,
     rows: list[dict],
 ) -> int:
-    accepted = 0
+    if not rows:
+        return 0
+    names, starts, ends, durations, dates = [], [], [], [], []
     for row in rows:
-        app_name = _require_str(row, "app_name")
         start_time = _require_float(row, "start_time")
         end_time = _require_float(row, "end_time")
-        duration = max(end_time - start_time, 0.0)
-        result = session.execute(
-            text(
-                """
-                INSERT INTO sessions
-                    (user_id, device_id, app_name, start_time, end_time,
-                     duration_seconds, date)
-                VALUES
-                    (:user_id, :device_id, :app_name, :start_time, :end_time,
-                     :duration, :date)
-                ON CONFLICT (user_id, device_id, start_time, app_name)
-                    WHERE device_id IS NOT NULL
-                DO NOTHING
-                """
-            ),
-            {
-                "user_id": user_id,
-                "device_id": device_id,
-                "app_name": app_name,
-                "start_time": start_time,
-                "end_time": end_time,
-                "duration": duration,
-                "date": _date_from_row(row, "start_time"),
-            },
-        )
-        accepted += result.rowcount or 0
-    return accepted
+        names.append(_require_str(row, "app_name"))
+        starts.append(start_time)
+        ends.append(end_time)
+        durations.append(max(end_time - start_time, 0.0))
+        dates.append(_date_from_row(row, "start_time"))
+    result = session.execute(
+        text(
+            """
+            INSERT INTO sessions
+                (user_id, device_id, app_name, start_time, end_time,
+                 duration_seconds, date)
+            SELECT CAST(:user_id AS uuid), CAST(:device_id AS uuid),
+                   t.app_name, t.start_time, t.end_time, t.duration, t.date
+            FROM unnest(
+                CAST(:names AS text[]),
+                CAST(:starts AS double precision[]),
+                CAST(:ends AS double precision[]),
+                CAST(:durations AS double precision[]),
+                CAST(:dates AS text[])
+            ) AS t(app_name, start_time, end_time, duration, date)
+            ON CONFLICT (user_id, device_id, start_time, app_name)
+                WHERE device_id IS NOT NULL
+            DO NOTHING
+            """
+        ),
+        {
+            "user_id": user_id,
+            "device_id": device_id,
+            "names": names,
+            "starts": starts,
+            "ends": ends,
+            "durations": durations,
+            "dates": dates,
+        },
+    )
+    return result.rowcount or 0
 
 
 def insert_app_usage(
@@ -110,32 +136,47 @@ def insert_app_usage(
     device_id: str,
     rows: list[dict],
 ) -> int:
-    accepted = 0
+    """Insert polls or per-minute buckets.
+
+    A bucket is (app, minute start, number of polls). The agent sends each
+    finished minute once, but a retried batch may resend it, so a conflict
+    replaces the count rather than adding to it.
+    """
+    if not rows:
+        return 0
+    by_key: dict[tuple[float, str], tuple[str, int]] = {}
     for row in rows:
-        app_name = _require_str(row, "app_name")
-        timestamp = _require_float(row, "timestamp")
-        result = session.execute(
-            text(
-                """
-                INSERT INTO app_usage
-                    (user_id, device_id, app_name, timestamp, date)
-                VALUES
-                    (:user_id, :device_id, :app_name, :timestamp, :date)
-                ON CONFLICT (user_id, device_id, timestamp, app_name)
-                    WHERE device_id IS NOT NULL
-                DO NOTHING
-                """
-            ),
-            {
-                "user_id": user_id,
-                "device_id": device_id,
-                "app_name": app_name,
-                "timestamp": timestamp,
-                "date": _date_from_row(row, "timestamp"),
-            },
-        )
-        accepted += result.rowcount or 0
-    return accepted
+        key = (_require_float(row, "timestamp"), _require_str(row, "app_name"))
+        by_key[key] = (_date_from_row(row, "timestamp"), _require_samples(row))
+    result = session.execute(
+        text(
+            """
+            INSERT INTO app_usage
+                (user_id, device_id, app_name, timestamp, date, samples)
+            SELECT CAST(:user_id AS uuid), CAST(:device_id AS uuid),
+                   t.app_name, t.ts, t.date, t.samples
+            FROM unnest(
+                CAST(:names AS text[]),
+                CAST(:tss AS double precision[]),
+                CAST(:dates AS text[]),
+                CAST(:samples AS integer[])
+            ) AS t(app_name, ts, date, samples)
+            ON CONFLICT (user_id, device_id, timestamp, app_name)
+                WHERE device_id IS NOT NULL
+            DO UPDATE SET samples = EXCLUDED.samples
+                WHERE app_usage.samples IS DISTINCT FROM EXCLUDED.samples
+            """
+        ),
+        {
+            "user_id": user_id,
+            "device_id": device_id,
+            "names": [name for (_ts, name) in by_key],
+            "tss": [ts for (ts, _name) in by_key],
+            "dates": [value[0] for value in by_key.values()],
+            "samples": [value[1] for value in by_key.values()],
+        },
+    )
+    return result.rowcount or 0
 
 
 def insert_pickups(
@@ -145,30 +186,29 @@ def insert_pickups(
     device_id: str,
     rows: list[dict],
 ) -> int:
-    accepted = 0
+    if not rows:
+        return 0
+    tss, dates = [], []
     for row in rows:
-        timestamp = _require_float(row, "timestamp")
-        result = session.execute(
-            text(
-                """
-                INSERT INTO pickups
-                    (user_id, device_id, timestamp, date)
-                VALUES
-                    (:user_id, :device_id, :timestamp, :date)
-                ON CONFLICT (user_id, device_id, timestamp)
-                    WHERE device_id IS NOT NULL
-                DO NOTHING
-                """
-            ),
-            {
-                "user_id": user_id,
-                "device_id": device_id,
-                "timestamp": timestamp,
-                "date": _date_from_row(row, "timestamp"),
-            },
-        )
-        accepted += result.rowcount or 0
-    return accepted
+        tss.append(_require_float(row, "timestamp"))
+        dates.append(_date_from_row(row, "timestamp"))
+    result = session.execute(
+        text(
+            """
+            INSERT INTO pickups (user_id, device_id, timestamp, date)
+            SELECT CAST(:user_id AS uuid), CAST(:device_id AS uuid), t.ts, t.date
+            FROM unnest(
+                CAST(:tss AS double precision[]),
+                CAST(:dates AS text[])
+            ) AS t(ts, date)
+            ON CONFLICT (user_id, device_id, timestamp)
+                WHERE device_id IS NOT NULL
+            DO NOTHING
+            """
+        ),
+        {"user_id": user_id, "device_id": device_id, "tss": tss, "dates": dates},
+    )
+    return result.rowcount or 0
 
 
 def ingest_batch(

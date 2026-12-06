@@ -73,7 +73,7 @@ def test_insert_app_usage_respects_agent_supplied_local_date():
         ],
     )
 
-    assert session.calls[0][1]["date"] == "1969-12-31"
+    assert session.calls[0][1]["dates"] == ["1969-12-31"]
 
 
 def test_ingest_conflict_targets_match_partial_device_indexes():
@@ -122,7 +122,8 @@ def test_ingest_happy_path(pg_client):
     )
     assert resp.status_code == 200
     assert resp.json() == {
-        "accepted": {"sessions": 10, "app_usage": 0, "pickups": 0}
+        "accepted": {"sessions": 10, "app_usage": 0, "pickups": 0},
+        "features": ["usage_buckets"],
     }
 
 
@@ -232,3 +233,33 @@ def test_ingest_app_usage_and_pickups_partitioned(pg_client):
         "app_usage": 20,
         "pickups": 3,
     }
+
+
+def test_minute_buckets_count_as_their_samples_and_replay_replaces(pg_client):
+    claim = _pair(pg_client)
+    minute = float(int(time.time() // 60 * 60) - 3600)
+    day = time.strftime("%Y-%m-%d", time.localtime(minute))
+    body = {
+        "device_id": claim["device_id"],
+        "app_usage": [
+            {"app_name": "Slack", "timestamp": minute, "date": day, "samples": 30},
+            {"app_name": "Slack", "timestamp": minute + 60, "date": day, "samples": 15},
+        ],
+    }
+    first = pg_client.post("/v1/ingest", json=body, headers=_device_headers(claim))
+    assert first.json()["accepted"]["app_usage"] == 2
+    # A retried batch doesn't double count.
+    again = pg_client.post("/v1/ingest", json=body, headers=_device_headers(claim))
+    assert again.json()["accepted"]["app_usage"] == 0
+
+    user = {"Authorization": f"Bearer {pg_client.bearer}"}
+    apps = pg_client.get("/api/apps", headers=user).json()
+    slack = next(a for a in apps if a["app_name"] == "Slack")
+    assert slack["total_minutes"] == 1.5  # 45 polls x 2 s
+
+    bad = pg_client.post(
+        "/v1/ingest",
+        json={**body, "app_usage": [{**body["app_usage"][0], "samples": 0}]},
+        headers=_device_headers(claim),
+    )
+    assert bad.status_code == 400

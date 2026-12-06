@@ -6,9 +6,11 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
 from ..auth import require_device_jwt, require_user_jwt
+from ..body import INVALID_JSON, json_body
 from ..db import db_session
 from ..device_auth import DeviceIdentity
 from ..errors import ApiError
+from ..rate_limit import limit_pair_claims
 from ..services import devices as devices_service
 from ..validation import require_json_object, require_text
 
@@ -16,7 +18,7 @@ router = APIRouter(prefix="/v1/devices", tags=["devices"])
 
 
 @router.post("/pair-init", summary="Mint a single-use pairing code")
-async def pair_init(
+def pair_init(
     request: Request,
     user_id: str = Depends(require_user_jwt),
     session: Session = Depends(db_session),
@@ -33,15 +35,17 @@ async def pair_init(
     }
 
 
-@router.post("/pair-claim", summary="Claim a pairing code as a new device")
-async def pair_claim(
+@router.post(
+    "/pair-claim",
+    summary="Claim a pairing code as a new device",
+    dependencies=[Depends(limit_pair_claims)],
+)
+def pair_claim(
     request: Request,
     session: Session = Depends(db_session),
+    raw_body: object = Depends(json_body),
 ) -> dict:
-    try:
-        payload = await request.json()
-    except ValueError:
-        payload = None
+    payload = None if raw_body is INVALID_JSON else raw_body
     body = require_json_object(payload)
     code = require_text(body, "code").upper()
     device_name = require_text(body, "device_name")
@@ -64,7 +68,7 @@ async def pair_claim(
 
 
 @router.get("", summary="List the authenticated user's devices")
-async def list_devices(
+def list_devices(
     user_id: str = Depends(require_user_jwt),
     session: Session = Depends(db_session),
 ) -> list[dict]:
@@ -72,7 +76,7 @@ async def list_devices(
 
 
 @router.delete("/{device_id}", summary="Revoke a paired device")
-async def revoke_device(
+def revoke_device(
     device_id: str,
     user_id: str = Depends(require_user_jwt),
     session: Session = Depends(db_session),
@@ -82,11 +86,12 @@ async def revoke_device(
 
 
 @router.post("/{device_id}/heartbeat", summary="Record agent liveness")
-async def heartbeat(
+def heartbeat(
     device_id: str,
     request: Request,
     identity: DeviceIdentity = Depends(require_device_jwt),
     session: Session = Depends(db_session),
+    raw_body: object = Depends(json_body),
 ) -> dict:
     if identity.device_id != device_id:
         raise ApiError(
@@ -94,10 +99,7 @@ async def heartbeat(
             status_code=403,
         )
 
-    try:
-        payload = await request.json()
-    except ValueError:
-        payload = {}
+    payload = {} if raw_body is INVALID_JSON else raw_body
     body = payload if isinstance(payload, dict) else {}
     agent_version = body.get("agent_version")
     if agent_version is not None and not isinstance(agent_version, str):

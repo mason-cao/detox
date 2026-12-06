@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse, Response
 from sqlalchemy.orm import Session
 
 from ..auth import require_device_jwt
+from ..body import INVALID_JSON, json_body
 from ..db import db_session
 from ..device_auth import DeviceIdentity
 from ..errors import ApiError
@@ -17,7 +18,7 @@ router = APIRouter(prefix="/v1", tags=["rules"])
 
 
 @router.get("/rules", summary="Active rules for the device's user")
-async def get_rules(
+def get_rules(
     request: Request,
     identity: DeviceIdentity = Depends(require_device_jwt),
     session: Session = Depends(db_session),
@@ -49,15 +50,15 @@ async def get_rules(
 
 
 @router.post("/rules/import", summary="Merge a newly paired Mac's local rules")
-async def import_rules(
+def import_rules(
     request: Request,
     identity: DeviceIdentity = Depends(require_device_jwt),
     session: Session = Depends(db_session),
+    raw_body: object = Depends(json_body),
 ):
-    try:
-        payload = await request.json()
-    except ValueError:
+    if raw_body is INVALID_JSON:
         raise ApiError("body must be JSON", status_code=400)
+    payload = raw_body
     if not isinstance(payload, dict):
         raise ApiError("body must be a JSON object", status_code=400)
     imported = rules_service.import_rules(session, user_id=identity.user_id, payload=payload)

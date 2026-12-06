@@ -21,7 +21,7 @@ router = APIRouter(
 
 
 @router.get("/dashboard", summary="Daily dashboard")
-async def dashboard(
+def dashboard(
     request: Request,
     date: str | None = Query(default=None),
     session: Session = Depends(db_session),
@@ -33,7 +33,7 @@ async def dashboard(
 
 
 @router.get("/dashboard/weekly", summary="Weekly dashboard")
-async def dashboard_weekly(
+def dashboard_weekly(
     request: Request,
     week_start: str | None = Query(default=None),
     session: Session = Depends(db_session),

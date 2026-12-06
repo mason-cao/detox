@@ -6,6 +6,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 
+from ..body import INVALID_JSON, json_body
 from ..db import db_session
 from ..dependencies import api_request_setup
 from ..errors import ApiError
@@ -27,7 +28,7 @@ _VALID_PERIODS = {"week", "month"}
 
 
 @router.get("/apps", summary="List tracked apps")
-async def list_apps(
+def list_apps(
     request: Request,
     session: Session = Depends(db_session),
 ) -> list[dict]:
@@ -35,7 +36,7 @@ async def list_apps(
 
 
 @router.get("/app-suggestions", summary="Suggest app names for autocomplete")
-async def app_suggestions(
+def app_suggestions(
     request: Request,
     session: Session = Depends(db_session),
 ) -> list[str]:
@@ -43,7 +44,7 @@ async def app_suggestions(
 
 
 @router.get("/apps/{app_name}", summary="App usage detail")
-async def app_detail(
+def app_detail(
     app_name: str,
     request: Request,
     date: str | None = Query(default=None),
@@ -63,7 +64,7 @@ async def app_detail(
 
 
 @router.get("/categories", summary="List app categories")
-async def list_categories(
+def list_categories(
     request: Request,
     session: Session = Depends(db_session),
 ) -> list[dict]:
@@ -71,14 +72,12 @@ async def list_categories(
 
 
 @router.post("/categories", summary="Set an app's category")
-async def set_category(
+def set_category(
     request: Request,
     session: Session = Depends(db_session),
+    raw_body: object = Depends(json_body),
 ) -> dict[str, bool]:
-    try:
-        payload = await request.json()
-    except ValueError:
-        payload = None
+    payload = None if raw_body is INVALID_JSON else raw_body
     body = require_json_object(payload)
     app_name = require_text(body, "app_name")
     category = require_text(body, "category")

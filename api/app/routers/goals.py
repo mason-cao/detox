@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
+from ..body import INVALID_JSON, json_body
 from ..db import db_session
 from ..dependencies import api_request_setup
 from ..errors import ApiError
@@ -26,7 +27,7 @@ _GOAL_TYPES = {"daily_total", "app_limit", "bedtime"}
 
 
 @router.get("/goals", summary="List active goals")
-async def list_goals(
+def list_goals(
     request: Request,
     session: Session = Depends(db_session),
 ) -> list[dict]:
@@ -34,14 +35,12 @@ async def list_goals(
 
 
 @router.post("/goals", status_code=201, summary="Create a goal")
-async def create_goal(
+def create_goal(
     request: Request,
     session: Session = Depends(db_session),
+    raw_body: object = Depends(json_body),
 ) -> dict[str, int]:
-    try:
-        payload = await request.json()
-    except ValueError:
-        payload = None
+    payload = None if raw_body is INVALID_JSON else raw_body
     body = require_json_object(payload)
 
     goal_type = body.get("type")
@@ -80,7 +79,7 @@ async def create_goal(
 
 
 @router.delete("/goals/{goal_id}", summary="Delete a goal")
-async def delete_goal(
+def delete_goal(
     goal_id: int,
     request: Request,
     session: Session = Depends(db_session),

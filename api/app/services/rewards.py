@@ -28,12 +28,13 @@ from __future__ import annotations
 import calendar
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Iterable
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from agent import rewards_rules
 from agent.config import DAILY_CAP_SUNLIGHT, MARKET_CATALOG, POLL_INTERVAL
 
 from ..errors import ApiError
@@ -45,12 +46,9 @@ _UUID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
     re.IGNORECASE,
 )
-MILESTONE_AWARDS: dict[int, tuple[str, int]] = {
-    7: ("first_7_streak", 1),
-    14: ("first_14_streak", 2),
-    30: ("first_30_streak", 5),
-}
-USAGE_MINUTES_EXPR = f"COUNT(*) * {float(POLL_INTERVAL)} / 60.0"
+MILESTONE_AWARDS: dict[int, tuple[str, int]] = rewards_rules.MILESTONE_AWARDS
+# Rows carry ``samples`` polls each (per-minute buckets from current agents).
+USAGE_MINUTES_EXPR = f"COALESCE(SUM(samples), 0) * {float(POLL_INTERVAL)} / 60.0"
 
 
 class RewardError(ApiError):
@@ -96,11 +94,7 @@ def _shift(day: str, days: int) -> str:
 
 
 def _date_range(start: str, end: str) -> Iterable[str]:
-    current = datetime.strptime(start, "%Y-%m-%d").date()
-    last = datetime.strptime(end, "%Y-%m-%d").date()
-    while current <= last:
-        yield current.strftime("%Y-%m-%d")
-        current += timedelta(days=1)
+    return rewards_rules.date_range(start, end)
 
 
 def _active_daily_total_goal(session: Session, *, user_id: str) -> int | None:
@@ -192,13 +186,9 @@ def _sunlight_for_date(
     daily_usage: dict[str, float],
     app_usage: dict[str, dict[str, float]],
 ) -> int:
-    earned = 0
-    if daily_goal is not None:
-        earned += max(0, int(daily_goal - daily_usage.get(day, 0)))
-    per_app = app_usage.get(day, {})
-    for app_name, target in app_limits.items():
-        earned += max(0, int(target - per_app.get(app_name, 0)))
-    return min(earned, DAILY_CAP_SUNLIGHT)
+    return rewards_rules.sunlight_for_day(
+        daily_goal, app_limits, daily_usage.get(day, 0), app_usage.get(day, {})
+    )
 
 
 def _last_complete_day(session: Session, *, user_id: str, today: str) -> str | None:
@@ -295,18 +285,24 @@ def _sunlight_earnings(session: Session, *, user_id: str) -> tuple[int, int]:
 
 
 def _is_streak_day(day: str, daily_goal: int | None, daily_usage: dict[str, float]):
-    if daily_goal is None:
-        return None
-    return daily_usage.get(day, 0) <= daily_goal
+    return rewards_rules.is_streak_day(daily_goal, daily_usage.get(day, 0))
 
 
-def _existing_milestone_keys(session: Session, *, user_id: str) -> set[str]:
+def _existing_milestone_keys(
+    session: Session, *, user_id: str, since: str = "0000-00-00"
+) -> set[str]:
+    """Milestone keys, with streak days only from ``since`` on.
+
+    Clean-week and clean-month checks look back at most a month, so the
+    rollup doesn't need every streak day ever awarded.
+    """
     rows = session.execute(
         text(
             "SELECT kind, detail, awarded_for_date "
-            "FROM milestones WHERE user_id = :user_id"
+            "FROM milestones WHERE user_id = :user_id "
+            "AND (kind <> 'streak_day' OR awarded_for_date >= :since)"
         ),
-        {"user_id": user_id},
+        {"user_id": user_id, "since": since},
     ).all()
     return {f"{r[0]}|{r[1]}|{r[2]}" for r in rows}
 
@@ -343,51 +339,79 @@ def _insert_milestone(
     return (result.rowcount or 0) > 0
 
 
-def _is_clean_week(week_start: str, streak_dates: set[str]) -> bool:
-    start = datetime.strptime(week_start, "%Y-%m-%d").date()
-    return all(
-        (start + timedelta(days=i)).strftime("%Y-%m-%d") in streak_dates
-        for i in range(7)
-    )
+_is_clean_week = rewards_rules.is_clean_week
+_is_clean_month = rewards_rules.is_clean_month
 
 
-def _is_clean_month(day: date, streak_dates: set[str]) -> bool:
-    last_day = calendar.monthrange(day.year, day.month)[1]
-    return all(
-        day.replace(day=d).strftime("%Y-%m-%d") in streak_dates
-        for d in range(1, last_day + 1)
+def _rollup_state(session: Session, *, user_id: str) -> tuple[str | None, int]:
+    row = session.execute(
+        text(
+            "SELECT rollup_through, streak_length FROM rewards_balances "
+            "WHERE user_id = :uid"
+        ),
+        {"uid": user_id},
+    ).first()
+    return (row[0], int(row[1] or 0)) if row else (None, 0)
+
+
+def _save_rollup_state(
+    session: Session, *, user_id: str, through: str, streak_length: int
+) -> None:
+    session.execute(
+        text(
+            "INSERT INTO rewards_balances (user_id, rollup_through, streak_length) "
+            "VALUES (:uid, :through, :streak) "
+            "ON CONFLICT (user_id) DO UPDATE SET "
+            "  rollup_through = EXCLUDED.rollup_through, "
+            "  streak_length = EXCLUDED.streak_length"
+        ),
+        {"uid": user_id, "through": through, "streak": streak_length},
     )
 
 
 def run_milestone_rollup(session: Session, *, user_id: str) -> int:
-    """Award streak/clean-week/milestone Starshards for finalized days.
+    """Award streak/clean-week/milestone Starshards for newly finished days.
 
-    Returns the number of new milestone rows inserted. Idempotent: re-running
-    on the same data writes zero rows because every milestone has a unique
-    ``(user_id, kind, detail, awarded_for_date)`` constraint.
+    Incremental: ``rewards_balances.rollup_through`` records the last day
+    scored and ``streak_length`` the streak running into it, so each call
+    only reads usage for the days since. A day is scored once, against the
+    goal active at the time, so a later goal change can't award past days.
+
+    Returns the number of new milestone rows. Re-running is safe: every
+    milestone has a unique ``(user_id, kind, detail, awarded_for_date)``.
     """
     today = user_today(session, user_id=user_id)
-    daily_goal = _active_daily_total_goal(session, user_id=user_id)
-    if daily_goal is None:
+    through = _last_complete_day(session, user_id=user_id, today=today)
+    if through is None:
         return 0
-    first_usage_date, _ = _usage_bounds(session, user_id=user_id)
-    yesterday = _last_complete_day(session, user_id=user_id, today=today)
-    if not first_usage_date or yesterday is None:
+    rolled_through, streak_length = _rollup_state(session, user_id=user_id)
+    if rolled_through and rolled_through >= through:
         return 0
-    if first_usage_date > yesterday:
+    if rolled_through:
+        start = _shift(rolled_through, 1)
+    else:
+        start, _ = _usage_bounds(session, user_id=user_id)
+    if not start or start > through:
         return 0
 
-    daily_usage = _daily_usage_totals(session, user_id=user_id)
-    existing = _existing_milestone_keys(session, user_id=user_id)
+    daily_goal = _active_daily_total_goal(session, user_id=user_id)
+    if daily_goal is None:
+        # No goal, no streak days; the days still count as scored.
+        _save_rollup_state(
+            session, user_id=user_id, through=through, streak_length=streak_length
+        )
+        return 0
+
+    daily_usage = _daily_usage_totals(session, user_id=user_id, start=start, end=through)
+    existing = _existing_milestone_keys(session, user_id=user_id, since=_shift(start, -31))
     streak_dates: set[str] = {
         key.split("|", 2)[1]  # detail field doubles as the date for streak_day
         for key in existing
         if key.startswith("streak_day|")
     }
 
-    streak_length = 0
     inserts = 0
-    for day in _date_range(first_usage_date, yesterday):
+    for day in _date_range(start, through):
         status = _is_streak_day(day, daily_goal, daily_usage)
         if status is True:
             streak_length += 1
@@ -400,7 +424,7 @@ def run_milestone_rollup(session: Session, *, user_id: str) -> int:
                 awarded_for_date=day,
             ):
                 inserts += 1
-                streak_dates.add(day)
+            streak_dates.add(day)
 
             for threshold, (key, amount) in MILESTONE_AWARDS.items():
                 if streak_length >= threshold and not _milestone_already(existing, key):
@@ -426,26 +450,28 @@ def run_milestone_rollup(session: Session, *, user_id: str) -> int:
                     user_id=user_id,
                     kind="clean_week",
                     detail=f"Week of {week_start}",
-                    amount=3,
+                    amount=rewards_rules.CLEAN_WEEK_STARSHARDS,
                     awarded_for_date=day,
                 ):
                     inserts += 1
 
         if day_obj.day == calendar.monthrange(day_obj.year, day_obj.month)[1]:
-            if not _milestone_already(existing, "first_clean_month") and _is_clean_month(
+            month_key = rewards_rules.CLEAN_MONTH_KEY
+            if not _milestone_already(existing, month_key) and _is_clean_month(
                 day_obj, streak_dates
             ):
                 if _insert_milestone(
                     session,
                     user_id=user_id,
                     kind="milestone",
-                    detail="first_clean_month",
-                    amount=5,
+                    detail=month_key,
+                    amount=rewards_rules.CLEAN_MONTH_STARSHARDS,
                     awarded_for_date=day,
                 ):
                     inserts += 1
-                    existing.add(f"milestone|first_clean_month|{day}")
+                    existing.add(f"milestone|{month_key}|{day}")
 
+    _save_rollup_state(session, user_id=user_id, through=through, streak_length=streak_length)
     return inserts
 
 
@@ -519,7 +545,12 @@ def recompute_balances(session: Session, *, user_id: str) -> Balance:
             "  daily_earned = EXCLUDED.daily_earned, "
             "  daily_earn_date = EXCLUDED.daily_earn_date, "
             "  last_earn_at = EXCLUDED.last_earn_at, "
-            "  updated_at = now()"
+            "  updated_at = now() "
+            # Reads poll this; only write when something actually changed.
+            "WHERE (rewards_balances.sunlight_total, rewards_balances.starshards_total, "
+            "       rewards_balances.daily_earned, rewards_balances.daily_earn_date) "
+            "  IS DISTINCT FROM (EXCLUDED.sunlight_total, EXCLUDED.starshards_total, "
+            "       EXCLUDED.daily_earned, EXCLUDED.daily_earn_date)"
         ),
         {
             "uid": user_id,
