@@ -8,12 +8,12 @@ Run through this once Railway and Cloudflare Pages are live. Each step is a yes/
 - Railway project running. Postgres + Redis attached. Env vars set per `infra/railway/README.md`.
 - `alembic upgrade head` has been run against the Railway Postgres (`railway run --service api -- alembic -c api/alembic.ini upgrade head`).
 - Cloudflare Pages project linked to the repo, with build command `infra/cloudflare/build.sh`, output dir `web`, env vars set, `app.detox.app` mapped.
-- DNS: `app.detox.app` → Cloudflare CNAME, `api.detox.app` → Railway custom domain.
+- `API` below is the deployed API's base URL, e.g. `API=https://api-production-ab65.up.railway.app` (or your custom domain).
 
 ## 1. Health probes
 
 ```bash
-curl -s https://api.detox.app/healthz | jq .
+curl -s $API/healthz | jq .
 # → {"ok": true, "service": "Detox API", ...}
 
 curl -i https://app.detox.app/config.js | head -5
@@ -47,7 +47,7 @@ curl -i https://app.detox.app/config.js | head -5
 
 ## 5. Rewards
 
-- [ ] `curl -H "Authorization: Bearer <token>" https://api.detox.app/v1/rewards/balances` returns the same `sunlight` count the web HUD shows.
+- [ ] `curl -H "Authorization: Bearer <token>" $API/v1/rewards/balances` returns the same `sunlight` count the web HUD shows.
 - [ ] Buy any item from the web Market.
 - [ ] Sunlight goes down by the item price; inventory updates on a refresh.
 - [ ] Same data visible from a second browser signed into the same account.
@@ -58,7 +58,7 @@ curl -i https://app.detox.app/config.js | head -5
 
   ```bash
   for path in /v1/rules /v1/ingest /v1/rewards/balances /v1/devices; do
-      printf "%-30s %s\n" "$path" "$(curl -s -o /dev/null -w '%{http_code}' https://api.detox.app$path)"
+      printf "%-30s %s\n" "$path" "$(curl -s -o /dev/null -w '%{http_code}' $API$path)"
   done
   ```
   Expected: all `401`.
@@ -69,7 +69,7 @@ curl -i https://app.detox.app/config.js | head -5
   curl -s -o /dev/null -w '%{http_code}\n' -X OPTIONS \
       -H "Origin: https://evil.com" \
       -H "Access-Control-Request-Method: GET" \
-      https://api.detox.app/v1/rules
+      $API/v1/rules
   # → no allow-origin header in the response
   ```
 

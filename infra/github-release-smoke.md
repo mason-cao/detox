@@ -25,8 +25,7 @@ Record the SHA256 values in the GitHub Release notes.
 - [ ] Open **System Settings -> Privacy & Security**, scroll down to **Security**, then click **Open Anyway** for Detox.
 - [ ] Open `Detox.app` again and confirm the warning.
 - [ ] The menu-bar lantern appears.
-- [ ] macOS prompts for Accessibility, or Detox shows the denied state until you grant it.
-- [ ] Grant **System Settings -> Privacy & Security -> Accessibility -> Detox**.
+- [ ] No Accessibility prompt appears (tracking uses `lsappinfo`). If one does, `data/monitor.log` should say why `lsappinfo` failed.
 
 Repeat with `Detox-<version>.app.zip` if the DMG path fails or if GitHub/browser download behavior changes.
 
@@ -41,8 +40,9 @@ Repeat with `Detox-<version>.app.zip` if the DMG path fails or if GitHub/browser
 - [ ] Open Market and scan the section shelves; all item cards show neat generated SVG previews with no broken images or generic fallback art.
 - [ ] Leave Detox running for at least 60 seconds.
 - [ ] Refresh the Isle and confirm today's total is non-zero.
-- [ ] Toggle **Pause tracking**. The glyph changes and today's total stops increasing.
-- [ ] Toggle resume. Tracking resumes.
+- [ ] Add a test block for Calculator in the Rule Board, open Calculator, and confirm it quits within a few seconds with a notification.
+- [ ] Choose **Pause blocking…** in the menu bar. The Rule Board opens; ask for a 5-minute pause with a reason, wait out the countdown, start it, and confirm Calculator now stays open and the glyph changes.
+- [ ] Click **Resume now**. Calculator is quit again on its next launch. Remove the test block.
 - [ ] Quit Detox from the menu bar.
 - [ ] `data/monitor.pid` is removed after quit.
 
@@ -61,7 +61,7 @@ Run this only if the release points users at a live hosted dashboard.
 Do not publish the release if any of these are true:
 
 - [ ] The app cannot launch with the documented **Open Anyway** flow.
-- [ ] Accessibility permission is granted but usage remains empty after 60 seconds.
+- [ ] Usage remains empty after 60 seconds.
 - [ ] **Open Dashboard** does not reach `localhost:5050`.
 - [ ] Isle building clicks, resident paths, or market item previews fail the local app smoke.
 - [ ] Quit leaves a stale `data/monitor.pid`.

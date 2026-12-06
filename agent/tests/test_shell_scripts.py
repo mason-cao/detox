@@ -42,13 +42,13 @@ def test_github_release_build_packages_unsigned_dmg_and_zip_without_notarization
 def test_readme_documents_github_release_install_surface():
     readme = _read("README.md")
 
-    assert "### A. GitHub app release (recommended)" in readme
+    assert "### A. GitHub release" in readme
     assert "`Detox-<version>.dmg`" in readme
     assert "`Detox-<version>.app.zip`" in readme
-    assert "**System Settings -> Privacy & Security**" in readme
-    assert "**Security**" in readme
-    assert "**Open Anyway**" in readme
-    assert "This GitHub release is unsigned" in readme
+    assert "System Settings > Privacy & Security" in readme
+    assert "Security" in readme
+    assert "Open Anyway" in readme
+    assert "The release is unsigned" in readme
     assert "right" + "-click `Detox.app`, choose **Open**" not in readme
 
 

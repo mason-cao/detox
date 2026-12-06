@@ -21,8 +21,7 @@ Public GitHub release for Detox Isle. This build is for Mac users who are comfor
 3. Try to open `Detox.app` once. macOS will block it because the app is unsigned.
 4. Open **System Settings -> Privacy & Security**, scroll down to **Security**, then click **Open Anyway** for Detox.
 5. Open `Detox.app` again and confirm the warning.
-6. Grant Accessibility: **System Settings -> Privacy & Security -> Accessibility -> Detox**.
-7. Click the menu-bar lantern and choose **Open Dashboard**.
+6. Click the menu-bar lantern and choose **Open Dashboard**.
 
 If the DMG does not work, download `Detox-<version>.app.zip`, unzip it, move `Detox.app` into `/Applications`, then use the same **Open Anyway** flow.
 
@@ -42,6 +41,6 @@ This GitHub release is unsigned. macOS will warn that the developer cannot be ve
 ## Known Limitations
 
 - The app is unsigned and must be opened with the documented **Open Anyway** flow.
-- macOS Accessibility permission is required before usage appears.
+- Detox reads the frontmost app with `lsappinfo` and needs no permission for it. Accessibility is only requested if that fails and Detox falls back to System Events.
 - Sparkle auto-update is not active for unsigned GitHub releases.
 - Homebrew cask distribution is deferred until signed builds exist.

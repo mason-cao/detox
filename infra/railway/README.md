@@ -6,7 +6,7 @@ The hosted FastAPI service runs on Railway. One project, three services:
 - **postgres** — Railway's managed Postgres add-on. Source of truth for users, sessions, blocks, goals, settings, rewards.
 - **redis** — Railway's managed Redis add-on. Backs the `/v1/ingest` rate limiter and `/v1/rules` etag cache.
 
-The agent and Cloudflare Pages-hosted web both call this service over HTTPS at the custom domain (`api.detox.app`).
+The Mac agent and the web dashboard call this service at its Railway URL, currently `https://api-production-ab65.up.railway.app` (the agent's default; override with `DETOX_CLOUD_API_BASE`). A custom domain is optional; see below.
 
 ## One-time setup
 
@@ -41,6 +41,12 @@ railway variables set \
     DETOX_INGEST_RATE_LIMIT_PER_MINUTE=60
 ```
 
+Optional:
+
+- `SUPABASE_JWT_ISSUER`: the expected `iss` of Supabase tokens. Normally derived from `SUPABASE_JWKS_URL` (`https://xxx.supabase.co/auth/v1`); set it only if that derivation is wrong for your project, or every sign-in will fail with 401.
+- `DETOX_PAIR_CLAIM_RATE_LIMIT_PER_MINUTE` (default 10 per address) and `DETOX_PAIR_CLAIM_GLOBAL_LIMIT_PER_MINUTE` (default 300).
+- `API_DOCS=1` publishes `/docs`, `/redoc` and `/openapi.json`. Leave it unset in production.
+
 `${{Postgres.DATABASE_URL}}` and `${{Redis.REDIS_URL}}` are Railway's reference syntax — set the actual add-on names in the dashboard if Railway picked different ones. Keep all secrets (Supabase keys, the device JWT secret) in Railway, never in the repo.
 
 ## Deploy + migrate
@@ -53,11 +59,13 @@ railway up                             # one-shot deploy from local
 railway run --service api -- alembic -c api/alembic.ini upgrade head
 ```
 
+Run the migration before deploying code that needs it. Migrations 0006 and 0007 add columns the API reads on every agent request; without them those requests fail.
+
 The healthcheck path is `/healthz` (configured in `railway.toml`); Railway holds traffic until it returns 200.
 
 ## Custom domain
 
-In the api service → **Settings → Networking → Custom Domain**, add `api.detox.app`. Railway provisions the cert. Point the DNS at the CNAME Railway gives you.
+In the api service → **Settings → Networking → Custom Domain**, add your domain (for example `api.detox.app`). Railway provisions the cert. Point the DNS at the CNAME Railway gives you, then update `DEFAULT_CLOUD_API_BASE` in `agent/config.py` and `scripts/pair-cloud.sh`.
 
 ## Cost note
 
