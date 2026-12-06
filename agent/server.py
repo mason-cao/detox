@@ -25,7 +25,7 @@ from agent.config import (
     USER_SETTING_KEYS,
 )
 from agent import database as db
-from agent import frontmost
+from agent import frontmost, schedules
 
 app = Flask(__name__, static_folder=None)
 
@@ -190,15 +190,34 @@ def normalize_setting(key, value):
             return "0"
         raise ApiError("whitelist_mode must be enabled or disabled")
 
-    if key == "ghost_mode":
+    if key in {"ghost_mode", "bedtime_lock"}:
         normalized = str(value).strip().lower()
         if normalized in {"1", "true", "on", "yes"}:
             return "1"
         if normalized in {"0", "false", "off", "no"}:
             return "0"
-        raise ApiError("ghost_mode must be enabled or disabled")
+        raise ApiError(f"{key} must be enabled or disabled")
+
+    if key == "wake_time":
+        text = str(value).strip()
+        if not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", text):
+            raise ApiError("wake_time must be a time like 07:00")
+        return text
 
     return value
+
+
+def parse_schedule(data):
+    """``(days, start, end)`` from a request's ``schedule``, or None for always."""
+    try:
+        days, start, end = schedules.normalize(data.get("schedule"))
+    except schedules.ScheduleError as exc:
+        raise ApiError(str(exc), code="invalid_schedule") from None
+    return (days, start, end) if days else None
+
+
+def schedule_active_now(schedule):
+    return schedule is None or schedules.is_active(*schedule, datetime.now())
 
 
 def get_frontmost_app_name():
@@ -244,8 +263,10 @@ def api_route(f):
             return jsonify(body), e.status_code
         except db.RulesManagedError:
             return jsonify({"error": CLOUD_MANAGED_MESSAGE, "code": "cloud_managed"}), 409
-        except Exception as e:
-            return jsonify({"error": str(e)}), 500
+        except Exception:
+            # Full traceback to the log; the browser only gets a generic message.
+            app.logger.exception("unhandled error on %s %s", request.method, request.path)
+            return jsonify({"error": "Something went wrong. Details are in the Detox log."}), 500
     return wrapper
 
 
@@ -431,6 +452,13 @@ def api_stats_weekly():
     return jsonify(stats)
 
 
+@app.route("/api/stats/compare")
+@api_route
+def api_stats_compare():
+    end = request.args.get("end") or datetime.now().strftime("%Y-%m-%d")
+    return jsonify(db.get_week_comparison(validate_date(end, "end")))
+
+
 # ── Apps API ─────────────────────────────────────────────────────────────
 
 @app.route("/api/apps")
@@ -553,6 +581,7 @@ def api_blocks_create():
     if block_type not in {"blocked", "whitelisted"}:
         raise ApiError("Invalid block_type")
     daily_limit_minutes = optional_positive_int(data, "daily_limit_minutes")
+    schedule = parse_schedule(data) if block_type == "blocked" else None
     if block_type == "blocked":
         if app_name in PROTECTED_APPS:
             raise ApiError(
@@ -562,7 +591,7 @@ def api_blocks_create():
         if db.rules_cloud_managed():
             raise cloud_managed_error()
         if not data.get("confirm"):
-            would_block_now = (
+            would_block_now = schedule_active_now(schedule) and (
                 daily_limit_minutes is None
                 or db.get_app_total_today(app_name) >= daily_limit_minutes
             )
@@ -577,6 +606,7 @@ def api_blocks_create():
         app_name=app_name,
         block_type=block_type,
         daily_limit_minutes=daily_limit_minutes,
+        schedule=schedule,
     )
     return jsonify({"ok": True}), 201
 
@@ -601,9 +631,10 @@ def api_category_blocks_get():
 def api_category_blocks_create():
     data = get_json_object()
     category_name = require_text(data, "category_name")
+    schedule = parse_schedule(data)
     if db.rules_cloud_managed():
         raise cloud_managed_error()
-    if not data.get("confirm"):
+    if not data.get("confirm") and schedule_active_now(schedule):
         current = get_frontmost_app_name()
         if current and current not in PROTECTED_APPS and current in db.apps_in_category(category_name):
             raise ApiError(
@@ -611,7 +642,7 @@ def api_category_blocks_create():
                 status_code=409,
                 code="confirm_required",
             )
-    db.add_category_block(category_name)
+    db.add_category_block(category_name, schedule=schedule)
     return jsonify({"ok": True}), 201
 
 
@@ -769,7 +800,56 @@ def api_status():
     else:
         monitor_running = _pid_file_monitor_running()
     rules_source = "cloud" if db.rules_cloud_managed() else "local"
-    return jsonify({"monitor_running": monitor_running, "rules_source": rules_source})
+    return jsonify({
+        "monitor_running": monitor_running,
+        "rules_source": rules_source,
+        "pause": db.get_pause_state(),
+        "bedtime_lock_active": db.bedtime_lock_active(),
+    })
+
+
+# ── Pause blocking (with friction) ──────────────────────────────────
+
+def _pause_call(fn, *args):
+    try:
+        return jsonify(fn(*args))
+    except db.PauseError as exc:
+        status = 400 if exc.code in {"invalid_minutes", "reason_too_short"} else 409
+        raise ApiError(exc.message, status_code=status, code=exc.code) from None
+
+
+@app.route("/api/pause", methods=["GET"])
+@api_route
+def api_pause_get():
+    return jsonify(db.get_pause_state())
+
+
+@app.route("/api/pause/request", methods=["POST"])
+@api_route
+def api_pause_request():
+    data = get_json_object()
+    try:
+        minutes = int(data.get("minutes"))
+    except (TypeError, ValueError):
+        raise ApiError("minutes must be a number", code="invalid_minutes") from None
+    return _pause_call(db.request_pause, minutes, data.get("reason"))
+
+
+@app.route("/api/pause/start", methods=["POST"])
+@api_route
+def api_pause_start():
+    data = get_json_object()
+    try:
+        pause_id = int(data.get("id"))
+    except (TypeError, ValueError):
+        raise ApiError("id must be a number") from None
+    return _pause_call(db.start_pause, pause_id)
+
+
+@app.route("/api/pause/end", methods=["POST"])
+@api_route
+def api_pause_end():
+    return jsonify(db.end_pause())
 
 
 # ── Export API ───────────────────────────────────────────────────────
@@ -815,6 +895,18 @@ def export_full():
     return jsonify(payload), 200, {
         'Content-Disposition': f'attachment; filename=detox-full-export-{timestamp}.json'
     }
+
+
+@app.route('/api/import', methods=['POST'])
+@api_route
+def import_full():
+    """Merge a file from /api/export/full back in (see db.import_all)."""
+    payload = get_json_object()
+    try:
+        result = db.import_all(payload)
+    except db.ExportFileError as exc:
+        raise ApiError(str(exc), code="invalid_export") from None
+    return jsonify(result)
 
 
 @app.route('/api/data/delete', methods=['POST'])

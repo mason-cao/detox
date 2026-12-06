@@ -98,7 +98,9 @@ def test_local_rules_export_for_import(tmp_path, monkeypatch):
     payload = database.get_local_rules_for_import()
 
     assert [b["app_name"] for b in payload["blocks"]] == ["YouTube"]
-    assert payload["category_blocks"] == [{"category_name": "Social"}]
+    assert payload["category_blocks"] == [
+        {"category_name": "Social", "schedule_days": None, "schedule_start": None, "schedule_end": None}
+    ]
     assert payload["goals"][0]["type"] == "daily_total"
     assert set(payload["settings"]) == {"idle_timeout_minutes", "ghost_mode"}
 

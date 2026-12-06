@@ -7,6 +7,11 @@ from contextlib import contextmanager
 from agent.config import (
     DB_PATH,
     DAILY_CAP_SUNLIGHT,
+    PAUSE_BASE_WAIT_SECONDS,
+    PAUSE_MAX_WAIT_SECONDS,
+    PAUSE_MINUTE_CHOICES,
+    PAUSE_READY_WINDOW_SECONDS,
+    PAUSE_REASON_MIN_CHARS,
     DEFAULT_CATEGORIES,
     DEFAULT_SETTINGS,
     MARKET_CATALOG,
@@ -14,6 +19,7 @@ from agent.config import (
     PROTECTED_APPS,
     SESSION_GAP_THRESHOLD,
 )
+from agent import rewards_rules, schedules, weekly
 
 
 USAGE_MINUTES_SQL = f"COUNT(*) * {float(POLL_INTERVAL)} / 60.0"
@@ -123,6 +129,17 @@ def init_db():
 
             CREATE INDEX IF NOT EXISTS idx_category_blocks_active ON category_blocks(active);
 
+            CREATE TABLE IF NOT EXISTS pauses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                requested_at REAL NOT NULL,
+                ready_at REAL NOT NULL,
+                minutes INTEGER NOT NULL,
+                reason TEXT NOT NULL,
+                started_at REAL,
+                ends_at REAL,
+                cancelled_at REAL
+            );
+
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
                 value TEXT
@@ -225,6 +242,12 @@ def init_db():
                 (key, value),
             )
 
+        for table in _SCHEDULED_TABLES:
+            _ensure_columns(conn, table, _SCHEDULE_COLUMNS)
+        for table in _USAGE_TABLES:
+            # Rows restored from an export stay local (see import_all).
+            _ensure_columns(conn, table, {"imported": "INTEGER NOT NULL DEFAULT 0"})
+
         dropped_queue_rows = _migrate_sync_queue_to_watermarks(conn)
 
     if dropped_queue_rows:
@@ -234,6 +257,23 @@ def init_db():
             vacuum.execute("VACUUM")
         finally:
             vacuum.close()
+
+
+_USAGE_TABLES = ("app_usage", "sessions", "pickups")
+_SCHEDULED_TABLES = ("app_blocks", "category_blocks", "cloud_app_blocks", "cloud_category_blocks")
+_SCHEDULE_COLUMNS = {
+    "schedule_days": "TEXT",
+    "schedule_start": "INTEGER",
+    "schedule_end": "INTEGER",
+}
+
+
+def _ensure_columns(conn, table, columns):
+    """Add any missing columns (SQLite has no ADD COLUMN IF NOT EXISTS)."""
+    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+    for name, sql_type in columns.items():
+        if name not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}")
 
 
 # ── Usage recording ──────────────────────────────────────────────────────
@@ -289,21 +329,21 @@ _SYNC_WATERMARK_KEYS = {
 _SYNC_ROWS_SQL = {
     "session": (
         "SELECT id, app_name, start_time, end_time, date FROM sessions "
-        "WHERE id > ? ORDER BY id LIMIT ?"
+        "WHERE id > ? AND imported = 0 ORDER BY id LIMIT ?"
     ),
     "app_usage": (
         "SELECT id, app_name, timestamp, date FROM app_usage "
-        "WHERE id > ? ORDER BY id LIMIT ?"
+        "WHERE id > ? AND imported = 0 ORDER BY id LIMIT ?"
     ),
     "pickup": (
         "SELECT id, timestamp, date FROM pickups "
-        "WHERE id > ? ORDER BY id LIMIT ?"
+        "WHERE id > ? AND imported = 0 ORDER BY id LIMIT ?"
     ),
 }
 _SYNC_COUNT_SQL = {
-    "session": "SELECT COUNT(*) AS n FROM sessions WHERE id > ?",
-    "app_usage": "SELECT COUNT(*) AS n FROM app_usage WHERE id > ?",
-    "pickup": "SELECT COUNT(*) AS n FROM pickups WHERE id > ?",
+    "session": "SELECT COUNT(*) AS n FROM sessions WHERE id > ? AND imported = 0",
+    "app_usage": "SELECT COUNT(*) AS n FROM app_usage WHERE id > ? AND imported = 0",
+    "pickup": "SELECT COUNT(*) AS n FROM pickups WHERE id > ? AND imported = 0",
 }
 _SYNC_MAX_ID_SQL = {
     "session": "SELECT MAX(id) AS max_id FROM sessions",
@@ -585,11 +625,7 @@ def get_weekly_stats(week_start):
 # ── Rewards and market ─────────────────────────────────────────────────
 
 REFUND_FULL_WINDOW_SECONDS = 24 * 60 * 60
-MILESTONE_AWARDS = {
-    7: ("first_7_streak", 1),
-    14: ("first_14_streak", 2),
-    30: ("first_30_streak", 5),
-}
+MILESTONE_AWARDS = rewards_rules.MILESTONE_AWARDS
 
 
 def _today_str():
@@ -686,15 +722,9 @@ def _app_usage_totals(conn, app_names, start, end):
 
 
 def _sunlight_for_date(date, daily_goal, app_limits, daily_usage, app_usage):
-    earned = 0
-    if daily_goal is not None:
-        earned += max(0, int(daily_goal - daily_usage.get(date, 0)))
-
-    per_app_usage = app_usage.get(date, {})
-    for app_name, target_minutes in app_limits.items():
-        earned += max(0, int(target_minutes - per_app_usage.get(app_name, 0)))
-
-    return min(earned, DAILY_CAP_SUNLIGHT)
+    return rewards_rules.sunlight_for_day(
+        daily_goal, app_limits, daily_usage.get(date, 0), app_usage.get(date, {})
+    )
 
 
 def _finalize_sunlight_days(conn, today, daily_goal, app_limits):
@@ -805,9 +835,7 @@ def get_rewards_balance():
 
 
 def _is_streak_day(date, daily_goal, daily_usage):
-    if daily_goal is None:
-        return None
-    return daily_usage.get(date, 0) <= daily_goal
+    return rewards_rules.is_streak_day(daily_goal, daily_usage.get(date, 0))
 
 
 def _insert_award(conn, kind, detail, amount, awarded_for_date):
@@ -850,20 +878,8 @@ def _baseline_streak_length(first_date, day_before_start, daily_goal, daily_usag
     return streak_length
 
 
-def _is_clean_week(week_start, streak_dates):
-    start = _date_from_str(week_start)
-    return all(
-        (start + timedelta(days=i)).strftime("%Y-%m-%d") in streak_dates
-        for i in range(7)
-    )
-
-
-def _is_clean_month(date_obj, streak_dates):
-    days_in_month = calendar.monthrange(date_obj.year, date_obj.month)[1]
-    return all(
-        date_obj.replace(day=day).strftime("%Y-%m-%d") in streak_dates
-        for day in range(1, days_in_month + 1)
-    )
+_is_clean_week = rewards_rules.is_clean_week
+_is_clean_month = rewards_rules.is_clean_month
 
 
 def run_rollup_if_needed():
@@ -933,17 +949,19 @@ def run_rollup_if_needed():
                         conn,
                         "clean_week",
                         f"Week of {week_start}",
-                        3,
+                        rewards_rules.CLEAN_WEEK_STARSHARDS,
                         current_date,
                     )
 
             if current_obj.day == calendar.monthrange(current_obj.year, current_obj.month)[1]:
-                detail_key = "first_clean_month"
+                detail_key = rewards_rules.CLEAN_MONTH_KEY
                 if (
                     not _milestone_awarded(conn, detail_key)
                     and _is_clean_month(current_obj, streak_dates)
                 ):
-                    _insert_award(conn, "milestone", detail_key, 5, current_date)
+                    _insert_award(
+                        conn, "milestone", detail_key, rewards_rules.CLEAN_MONTH_STARSHARDS, current_date
+                    )
 
         conn.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES ('last_rollup_date', ?)",
@@ -1260,13 +1278,17 @@ def get_blocks():
         return blocks
 
 
-def add_block(app_name, block_type="blocked", daily_limit_minutes=None):
+def add_block(app_name, block_type="blocked", daily_limit_minutes=None, schedule=None):
+    """Add or replace a block. ``schedule`` is ``(days, start, end)`` or None."""
+    days, start, end = schedule if schedule and block_type != "whitelisted" else (None, None, None)
     with get_db() as conn:
         if block_type != "whitelisted":
             _require_local_rules(conn)
         conn.execute(
-            "INSERT OR REPLACE INTO app_blocks (app_name, block_type, daily_limit_minutes) VALUES (?, ?, ?)",
-            (app_name, block_type, daily_limit_minutes),
+            """INSERT OR REPLACE INTO app_blocks
+               (app_name, block_type, daily_limit_minutes, schedule_days, schedule_start, schedule_end)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (app_name, block_type, daily_limit_minutes, days, start, end),
         )
 
 
@@ -1286,14 +1308,16 @@ def get_category_blocks():
     with get_db() as conn:
         if _rules_managed(conn):
             rows = conn.execute(
-                """SELECT NULL AS id, category_name, active
+                """SELECT NULL AS id, category_name, active,
+                          schedule_days, schedule_start, schedule_end
                    FROM cloud_category_blocks
                    WHERE active = 1
                    ORDER BY category_name"""
             ).fetchall()
         else:
             rows = conn.execute(
-                """SELECT id, category_name, active
+                """SELECT id, category_name, active,
+                          schedule_days, schedule_start, schedule_end
                    FROM category_blocks
                    WHERE active = 1
                    ORDER BY category_name"""
@@ -1301,14 +1325,20 @@ def get_category_blocks():
         return [dict(r) for r in rows]
 
 
-def add_category_block(category_name):
+def add_category_block(category_name, schedule=None):
+    days, start, end = schedule or (None, None, None)
     with get_db() as conn:
         _require_local_rules(conn)
         conn.execute(
-            """INSERT INTO category_blocks (category_name, active)
-               VALUES (?, 1)
-               ON CONFLICT(category_name) DO UPDATE SET active = 1""",
-            (category_name,),
+            """INSERT INTO category_blocks
+               (category_name, active, schedule_days, schedule_start, schedule_end)
+               VALUES (?, 1, ?, ?, ?)
+               ON CONFLICT(category_name) DO UPDATE SET
+                   active = 1,
+                   schedule_days = excluded.schedule_days,
+                   schedule_start = excluded.schedule_start,
+                   schedule_end = excluded.schedule_end""",
+            (category_name, days, start, end),
         )
 
 
@@ -1330,14 +1360,16 @@ def get_local_rules_for_import():
     with get_db() as conn:
         blocks = [
             dict(r) for r in conn.execute(
-                """SELECT app_name, block_type, daily_limit_minutes
+                """SELECT app_name, block_type, daily_limit_minutes,
+                          schedule_days, schedule_start, schedule_end
                    FROM app_blocks WHERE block_type = 'blocked'"""
             ).fetchall()
         ]
         category_blocks = [
-            {"category_name": r["category_name"]}
+            dict(r)
             for r in conn.execute(
-                "SELECT category_name FROM category_blocks WHERE active = 1"
+                """SELECT category_name, schedule_days, schedule_start, schedule_end
+                   FROM category_blocks WHERE active = 1"""
             ).fetchall()
         ]
         goals = [
@@ -1382,11 +1414,15 @@ def replace_rules_mirror(payload):
         for row in blocks:
             conn.execute(
                 "INSERT OR REPLACE INTO cloud_app_blocks "
-                "(app_name, block_type, daily_limit_minutes) VALUES (?, ?, ?)",
+                "(app_name, block_type, daily_limit_minutes, "
+                " schedule_days, schedule_start, schedule_end) VALUES (?, ?, ?, ?, ?, ?)",
                 (
                     row.get("app_name"),
                     row.get("block_type") or "blocked",
                     row.get("daily_limit_minutes"),
+                    row.get("schedule_days"),
+                    row.get("schedule_start"),
+                    row.get("schedule_end"),
                 ),
             )
 
@@ -1396,8 +1432,15 @@ def replace_rules_mirror(payload):
                 active = True
             conn.execute(
                 "INSERT OR REPLACE INTO cloud_category_blocks "
-                "(category_name, active) VALUES (?, ?)",
-                (row.get("category_name"), 1 if active else 0),
+                "(category_name, active, schedule_days, schedule_start, schedule_end) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    row.get("category_name"),
+                    1 if active else 0,
+                    row.get("schedule_days"),
+                    row.get("schedule_start"),
+                    row.get("schedule_end"),
+                ),
             )
 
         for row in goals:
@@ -1443,18 +1486,91 @@ def _setting_enabled(conn, table, key):
     return bool(row) and row["value"] == "1"
 
 
-def is_app_blocked(app_name):
+def _effective_setting(conn, key, managed):
+    """Cloud value while the cloud owns rules (if it set one), else local."""
+    if managed:
+        row = conn.execute("SELECT value FROM cloud_settings WHERE key = ?", (key,)).fetchone()
+        if row and row["value"] is not None:
+            return row["value"]
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    return row["value"] if row else None
+
+
+def _parse_hhmm(value, default):
+    try:
+        hours, minutes = str(value).split(":")
+        total = int(hours) * 60 + int(minutes)
+        return total if 0 <= total < 1440 else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _bedtime_lock_window(conn, managed):
+    """(start, end) minutes of tonight's lock, or None when the lock is off."""
+    lock_on = _setting_enabled(conn, "settings", "bedtime_lock") or (
+        managed and _setting_enabled(conn, "cloud_settings", "bedtime_lock")
+    )
+    if not lock_on:
+        return None
+    goals = _CLOUD_TABLES["goals"] if managed else _LOCAL_TABLES["goals"]
+    goal = conn.execute(
+        f"""SELECT bedtime_hour, bedtime_minute FROM {goals}
+            WHERE active = 1 AND type = 'bedtime' AND bedtime_hour IS NOT NULL
+            ORDER BY id DESC LIMIT 1"""
+    ).fetchone()
+    if not goal:
+        return None
+    start = int(goal["bedtime_hour"]) * 60 + int(goal["bedtime_minute"] or 0)
+    end = _parse_hhmm(_effective_setting(conn, "wake_time", managed), 7 * 60)
+    return start, end
+
+
+def bedtime_lock_active(now=None):
+    now = now or datetime.now()
+    with get_db() as conn:
+        window = _bedtime_lock_window(conn, _rules_managed(conn))
+    return bool(window) and schedules.in_window(window[0], window[1], now)
+
+
+def _row_schedule_active(row, now):
+    return schedules.is_active(
+        row["schedule_days"], row["schedule_start"], row["schedule_end"], now
+    )
+
+
+def _allowlisted(conn, app_name, managed):
+    for table in ("app_blocks", "cloud_app_blocks") if managed else ("app_blocks",):
+        allowed = conn.execute(
+            f"SELECT 1 FROM {table} WHERE app_name = ? AND block_type = 'whitelisted'",
+            (app_name,),
+        ).fetchone()
+        if allowed:
+            return True
+    return False
+
+
+def is_app_blocked(app_name, now=None):
     """Check if an app should be blocked right now.
 
-    Protected apps (recovery tools and macOS itself) are never blocked.
-    Focus Mode is on when either the local setting or, while paired, the
-    cloud setting says so; its allowlist is the union of both. Everything
-    else reads the current rule source (see ``_rules_managed``).
+    In order:
+
+    * Protected apps (recovery tools and macOS itself) are never blocked.
+    * An active pause lifts every restriction until it ends.
+    * Focus Mode (local, or the cloud's while paired) blocks everything but
+      its allowlist, the union of both sides'.
+    * The bedtime lock does the same between bedtime and wake time.
+    * Then blocks, app limits and category blocks from the current rule
+      source (see ``_rules_managed``); a scheduled block only counts inside
+      its schedule.
     """
     if not app_name or app_name in PROTECTED_APPS:
         return False
+    now = now or datetime.now()
 
     with get_db() as conn:
+        if _pause_active(conn, now.timestamp()):
+            return False
+
         managed = _rules_managed(conn)
         tables = _CLOUD_TABLES if managed else _LOCAL_TABLES
 
@@ -1462,21 +1578,18 @@ def is_app_blocked(app_name):
             managed and _setting_enabled(conn, "cloud_settings", "whitelist_mode")
         )
         if focus_mode:
-            for table in ("app_blocks", "cloud_app_blocks") if managed else ("app_blocks",):
-                allowed = conn.execute(
-                    f"SELECT 1 FROM {table} WHERE app_name = ? AND block_type = 'whitelisted'",
-                    (app_name,),
-                ).fetchone()
-                if allowed:
-                    return False
-            return True
+            return not _allowlisted(conn, app_name, managed)
+
+        window = _bedtime_lock_window(conn, managed)
+        if window and schedules.in_window(window[0], window[1], now):
+            return not _allowlisted(conn, app_name, managed)
 
         today_usage_value = None
 
         def today_usage():
             nonlocal today_usage_value
             if today_usage_value is None:
-                today = datetime.now().strftime("%Y-%m-%d")
+                today = now.strftime("%Y-%m-%d")
                 row = conn.execute(
                     f"SELECT {USAGE_MINUTES_SQL} as minutes FROM app_usage WHERE app_name = ? AND date = ?",
                     (app_name, today),
@@ -1503,9 +1616,9 @@ def is_app_blocked(app_name):
         block = conn.execute(
             f"SELECT * FROM {tables['blocks']} WHERE app_name = ?", (app_name,)
         ).fetchone()
-        if block:
-            if block["block_type"] == "whitelisted":
-                return False
+        if block and block["block_type"] == "whitelisted":
+            return False
+        if block and _row_schedule_active(block, now):
             if block["daily_limit_minutes"] is not None:
                 return today_usage() >= block["daily_limit_minutes"] or over_goal_limit()
             return True
@@ -1518,13 +1631,178 @@ def is_app_blocked(app_name):
         ).fetchone()
         if cat:
             cat_block = conn.execute(
-                f"SELECT 1 FROM {tables['category_blocks']} WHERE category_name = ? AND active = 1",
+                f"""SELECT schedule_days, schedule_start, schedule_end
+                    FROM {tables['category_blocks']}
+                    WHERE category_name = ? AND active = 1""",
                 (cat["category"],),
             ).fetchone()
-            if cat_block:
+            if cat_block and _row_schedule_active(cat_block, now):
                 return True
 
         return False
+
+
+# ── Pauses (unlock with friction) ────────────────────────────────────────
+
+
+class PauseError(Exception):
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.message = message
+        self.code = code
+
+
+def _local_day_start(ts):
+    day = datetime.fromtimestamp(ts).replace(hour=0, minute=0, second=0, microsecond=0)
+    return day.timestamp()
+
+
+def _pause_active(conn, now_ts):
+    row = conn.execute(
+        """SELECT 1 FROM pauses
+           WHERE started_at IS NOT NULL AND cancelled_at IS NULL
+             AND started_at <= ? AND ends_at > ?
+           LIMIT 1""",
+        (now_ts, now_ts),
+    ).fetchone()
+    return row is not None
+
+
+def _pause_wait_seconds(conn, now_ts):
+    started_today = conn.execute(
+        "SELECT COUNT(*) AS n FROM pauses WHERE started_at >= ?",
+        (_local_day_start(now_ts),),
+    ).fetchone()["n"]
+    return min(PAUSE_BASE_WAIT_SECONDS * (2 ** started_today), PAUSE_MAX_WAIT_SECONDS)
+
+
+def get_pause_state(now_ts=None):
+    """Where the pause flow stands: none, waiting, ready, or active."""
+    now_ts = time.time() if now_ts is None else now_ts
+    with get_db() as conn:
+        active = conn.execute(
+            """SELECT * FROM pauses
+               WHERE started_at IS NOT NULL AND cancelled_at IS NULL AND ends_at > ?
+               ORDER BY id DESC LIMIT 1""",
+            (now_ts,),
+        ).fetchone()
+        if active:
+            return {
+                "state": "active",
+                "id": active["id"],
+                "ends_at": active["ends_at"],
+                "minutes": active["minutes"],
+                "reason": active["reason"],
+            }
+        pending = conn.execute(
+            """SELECT * FROM pauses
+               WHERE started_at IS NULL AND cancelled_at IS NULL AND ready_at + ? > ?
+               ORDER BY id DESC LIMIT 1""",
+            (PAUSE_READY_WINDOW_SECONDS, now_ts),
+        ).fetchone()
+        next_wait = _pause_wait_seconds(conn, now_ts)
+        started_today = conn.execute(
+            "SELECT COUNT(*) AS n FROM pauses WHERE started_at >= ?",
+            (_local_day_start(now_ts),),
+        ).fetchone()["n"]
+    base = {
+        "next_wait_seconds": next_wait,
+        "pauses_today": started_today,
+        "minute_choices": list(PAUSE_MINUTE_CHOICES),
+        "reason_min_chars": PAUSE_REASON_MIN_CHARS,
+    }
+    if pending:
+        return {
+            **base,
+            "state": "ready" if now_ts >= pending["ready_at"] else "waiting",
+            "id": pending["id"],
+            "ready_at": pending["ready_at"],
+            "expires_at": pending["ready_at"] + PAUSE_READY_WINDOW_SECONDS,
+            "minutes": pending["minutes"],
+            "reason": pending["reason"],
+        }
+    return {**base, "state": "none"}
+
+
+def request_pause(minutes, reason, now_ts=None):
+    """Ask to pause blocking. It can only start after the wait."""
+    now_ts = time.time() if now_ts is None else now_ts
+    if minutes not in PAUSE_MINUTE_CHOICES:
+        raise PauseError(
+            "Choose " + ", ".join(str(m) for m in PAUSE_MINUTE_CHOICES) + " minutes.",
+            "invalid_minutes",
+        )
+    reason = (reason or "").strip()
+    if len(reason) < PAUSE_REASON_MIN_CHARS:
+        raise PauseError(
+            f"Say why in at least {PAUSE_REASON_MIN_CHARS} characters.", "reason_too_short"
+        )
+    with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if _pause_active(conn, now_ts):
+            raise PauseError("Blocking is already paused.", "already_paused")
+        conn.execute(
+            "UPDATE pauses SET cancelled_at = ? WHERE started_at IS NULL AND cancelled_at IS NULL",
+            (now_ts,),
+        )
+        wait = _pause_wait_seconds(conn, now_ts)
+        conn.execute(
+            "INSERT INTO pauses (requested_at, ready_at, minutes, reason) VALUES (?, ?, ?, ?)",
+            (now_ts, now_ts + wait, minutes, reason[:280]),
+        )
+    return get_pause_state(now_ts)
+
+
+def start_pause(pause_id, now_ts=None):
+    now_ts = time.time() if now_ts is None else now_ts
+    with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM pauses WHERE id = ? AND started_at IS NULL AND cancelled_at IS NULL",
+            (pause_id,),
+        ).fetchone()
+        if not row:
+            raise PauseError("That pause request is gone. Start again.", "not_found")
+        if now_ts < row["ready_at"]:
+            raise PauseError("Not yet. Finish the wait first.", "still_waiting")
+        if now_ts > row["ready_at"] + PAUSE_READY_WINDOW_SECONDS:
+            raise PauseError("That request expired. Start again.", "expired")
+        conn.execute(
+            "UPDATE pauses SET started_at = ?, ends_at = ? WHERE id = ?",
+            (now_ts, now_ts + row["minutes"] * 60, pause_id),
+        )
+    return get_pause_state(now_ts)
+
+
+def end_pause(now_ts=None):
+    """Resume blocking now (no friction), or drop a pending request."""
+    now_ts = time.time() if now_ts is None else now_ts
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE pauses SET ends_at = ? WHERE started_at IS NOT NULL AND cancelled_at IS NULL AND ends_at > ?",
+            (now_ts, now_ts),
+        )
+        conn.execute(
+            "UPDATE pauses SET cancelled_at = ? WHERE started_at IS NULL AND cancelled_at IS NULL",
+            (now_ts,),
+        )
+    return get_pause_state(now_ts)
+
+
+def get_week_comparison(end_date, top=8):
+    """The 7 days ending ``end_date`` against the 7 days before them."""
+    this_start, _end, last_start, last_end = weekly.week_bounds(end_date)
+    with get_db() as conn:
+        rows = conn.execute(
+            f"""SELECT date, app_name, {USAGE_MINUTES_SQL} AS minutes
+                FROM app_usage WHERE date >= ? AND date <= ?
+                GROUP BY date, app_name""",
+            (last_start, end_date),
+        ).fetchall()
+    return weekly.build_week_comparison(
+        [(r["date"], r["app_name"], float(r["minutes"] or 0)) for r in rows],
+        this_start=this_start, end_date=end_date, last_start=last_start, last_end=last_end, top=top,
+    )
 
 
 def apps_in_category(category_name):
@@ -1583,6 +1861,7 @@ _EXPORTABLE_TABLES = (
     "rewards_ledger",
     "rewards_awards",
     "sunlight_days",
+    "pauses",
 )
 
 
@@ -1599,6 +1878,225 @@ def export_all():
             rows = conn.execute(f"SELECT * FROM {table}").fetchall()
             out["tables"][table] = [dict(r) for r in rows]
     return out
+
+
+class ExportFileError(Exception):
+    """An export file that can't be imported."""
+
+
+_IMPORT_KEYS = {
+    "app_usage": ("app_name", "timestamp"),
+    "sessions": ("app_name", "start_time"),
+    "pickups": ("timestamp",),
+}
+_IMPORT_COLUMNS = {
+    "app_usage": ("app_name", "timestamp", "date"),
+    "sessions": ("app_name", "start_time", "end_time", "duration_seconds", "date"),
+    "pickups": ("timestamp", "date"),
+}
+
+
+def _import_rows(payload, table):
+    rows = payload["tables"].get(table) or []
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        raise ExportFileError(f"'{table}' in the file isn't a list of rows.")
+    return rows
+
+
+def import_all(payload):
+    """Merge a file from ``export_all`` back in. Nothing existing is overwritten.
+
+    * Usage (app_usage, sessions, pickups): rows not already here are added
+      and flagged ``imported`` so they stay on this Mac. Uploading them could
+      double count history the cloud already has from an earlier install.
+    * Categories, blocks, category blocks and goals: added when missing.
+      Skipped while the cloud owns the rules.
+    * Settings: restored only where this Mac still has the default. The
+      Ghost Mode salt only if there isn't one, so hashes keep matching.
+    * Rewards: Sunlight days and awards when missing; purchases only into an
+      empty ledger. Skipped while the cloud owns rewards.
+
+    Returns counts per table, plus a list of what was skipped and why.
+    """
+    if not isinstance(payload, dict) or payload.get("version") != 1:
+        raise ExportFileError("This isn't a Detox full export (version 1).")
+    if not isinstance(payload.get("tables"), dict):
+        raise ExportFileError("The file has no tables.")
+
+    counts = {}
+    skipped = []
+    with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+
+        for table, key_cols in _IMPORT_KEYS.items():
+            cols = _IMPORT_COLUMNS[table]
+            existing = {
+                tuple(r) for r in conn.execute(f"SELECT {', '.join(key_cols)} FROM {table}").fetchall()
+            }
+            new_rows = []
+            for row in _import_rows(payload, table):
+                try:
+                    values = tuple(row[c] for c in cols)
+                except KeyError as exc:
+                    raise ExportFileError(f"A row in '{table}' is missing {exc}.") from None
+                key = tuple(row[c] for c in key_cols)
+                if key in existing:
+                    continue
+                existing.add(key)
+                new_rows.append(values)
+            conn.executemany(
+                f"INSERT INTO {table} ({', '.join(cols)}, imported) "
+                f"VALUES ({', '.join('?' for _ in cols)}, 1)",
+                new_rows,
+            )
+            counts[table] = len(new_rows)
+
+        before = conn.total_changes
+        for row in _import_rows(payload, "app_categories"):
+            if row.get("app_name") and row.get("category"):
+                conn.execute(
+                    "INSERT OR IGNORE INTO app_categories (app_name, category) VALUES (?, ?)",
+                    (row["app_name"], row["category"]),
+                )
+        counts["app_categories"] = conn.total_changes - before
+
+        if _rules_managed(conn):
+            skipped.append("Rules: this Mac's rules come from the cloud while it's paired.")
+        else:
+            before = conn.total_changes
+            for row in _import_rows(payload, "app_blocks"):
+                if not row.get("app_name") or row.get("block_type") not in ("blocked", "whitelisted"):
+                    continue
+                conn.execute(
+                    """INSERT OR IGNORE INTO app_blocks
+                       (app_name, block_type, daily_limit_minutes,
+                        schedule_days, schedule_start, schedule_end)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (
+                        row["app_name"],
+                        row["block_type"],
+                        row.get("daily_limit_minutes"),
+                        row.get("schedule_days"),
+                        row.get("schedule_start"),
+                        row.get("schedule_end"),
+                    ),
+                )
+            counts["app_blocks"] = conn.total_changes - before
+
+            before = conn.total_changes
+            for row in _import_rows(payload, "category_blocks"):
+                if not row.get("category_name") or not row.get("active", 1):
+                    continue
+                conn.execute(
+                    """INSERT OR IGNORE INTO category_blocks
+                       (category_name, active, schedule_days, schedule_start, schedule_end)
+                       VALUES (?, 1, ?, ?, ?)""",
+                    (
+                        row["category_name"],
+                        row.get("schedule_days"),
+                        row.get("schedule_start"),
+                        row.get("schedule_end"),
+                    ),
+                )
+            counts["category_blocks"] = conn.total_changes - before
+
+            added = 0
+            for row in _import_rows(payload, "goals"):
+                if not row.get("active", 1) or row.get("type") not in ("daily_total", "app_limit", "bedtime"):
+                    continue
+                clash = conn.execute(
+                    """SELECT 1 FROM goals WHERE active = 1 AND type = ?
+                       AND (type <> 'app_limit' OR app_name IS ?)""",
+                    (row["type"], row.get("app_name")),
+                ).fetchone()
+                if clash:
+                    continue
+                conn.execute(
+                    """INSERT INTO goals (type, target_minutes, app_name, bedtime_hour, bedtime_minute)
+                       VALUES (?, ?, ?, ?, ?)""",
+                    (
+                        row["type"],
+                        row.get("target_minutes"),
+                        row.get("app_name"),
+                        row.get("bedtime_hour"),
+                        row.get("bedtime_minute"),
+                    ),
+                )
+                added += 1
+            counts["goals"] = added
+
+        restored = 0
+        current = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM settings")}
+        for row in _import_rows(payload, "settings"):
+            key, value = row.get("key"), row.get("value")
+            if not isinstance(key, str) or value is None:
+                continue
+            if key == "ghost_mode_salt":
+                if not current.get(key):
+                    conn.execute(
+                        "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, str(value))
+                    )
+                    restored += 1
+            elif key in DEFAULT_SETTINGS and current.get(key) == DEFAULT_SETTINGS[key] != str(value):
+                conn.execute("UPDATE settings SET value = ? WHERE key = ?", (str(value), key))
+                restored += 1
+        counts["settings"] = restored
+
+        if _cloud_authoritative():
+            skipped.append("Rewards: the cloud keeps Sunlight and Starshards while this Mac is paired.")
+        else:
+            before = conn.total_changes
+            for row in _import_rows(payload, "sunlight_days"):
+                if row.get("date") and isinstance(row.get("earned"), int):
+                    conn.execute(
+                        "INSERT OR IGNORE INTO sunlight_days (date, earned, finalized_at) VALUES (?, ?, ?)",
+                        (row["date"], row["earned"], row.get("finalized_at") or time.time()),
+                    )
+            counts["sunlight_days"] = conn.total_changes - before
+
+            before = conn.total_changes
+            for row in _import_rows(payload, "rewards_awards"):
+                try:
+                    conn.execute(
+                        """INSERT OR IGNORE INTO rewards_awards
+                           (kind, detail, currency, amount, awarded_for_date, awarded_at)
+                           VALUES (?, ?, ?, ?, ?, ?)""",
+                        (
+                            row["kind"], row["detail"], row.get("currency", "starshard"),
+                            row["amount"], row["awarded_for_date"], row["awarded_at"],
+                        ),
+                    )
+                except (KeyError, sqlite3.IntegrityError):
+                    continue
+            counts["rewards_awards"] = conn.total_changes - before
+
+            ledger = _import_rows(payload, "rewards_ledger")
+            has_ledger = conn.execute("SELECT 1 FROM rewards_ledger LIMIT 1").fetchone()
+            if ledger and has_ledger:
+                skipped.append("Purchases: this Mac already has Market history, so the file's was left out.")
+                counts["rewards_ledger"] = 0
+            else:
+                new_ids = {}
+                added = 0
+                for row in sorted(ledger, key=lambda r: (r.get("kind") != "spend", r.get("id") or 0)):
+                    try:
+                        spend_id = new_ids.get(row.get("spend_id")) if row.get("spend_id") else None
+                        if row.get("kind") == "refund" and spend_id is None:
+                            continue
+                        cur = conn.execute(
+                            """INSERT INTO rewards_ledger
+                               (kind, currency, amount, item_key, spend_id, created_at)
+                               VALUES (?, ?, ?, ?, ?, ?)""",
+                            (row["kind"], row["currency"], row["amount"], row["item_key"],
+                             spend_id, row["created_at"]),
+                        )
+                    except (KeyError, sqlite3.IntegrityError):
+                        continue
+                    new_ids[row.get("id")] = cur.lastrowid
+                    added += 1
+                counts["rewards_ledger"] = added
+
+    return {"imported": counts, "skipped": skipped}
 
 
 def delete_all_data():

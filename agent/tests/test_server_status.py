@@ -1,5 +1,19 @@
 import os
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _temp_db(tmp_path, monkeypatch):
+    """Keep /api/status off the real data/screentime.db."""
+    from agent import cloud, config, database
+
+    db_path = tmp_path / "screentime.db"
+    monkeypatch.setattr(config, "DB_PATH", str(db_path))
+    monkeypatch.setattr(database, "DB_PATH", str(db_path))
+    monkeypatch.setattr(cloud, "is_paired", lambda: False)
+    database.init_db()
+
 
 def test_status_ignores_unrelated_live_pid(tmp_path, monkeypatch):
     from agent import server

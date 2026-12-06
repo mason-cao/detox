@@ -12,7 +12,7 @@ from datetime import datetime
 import rumps
 
 from agent import cloud, database as db, keychain, rules, sync
-from agent.config import APP_VERSION, LOG_PATH, SERVER_PORT
+from agent.config import LOG_PATH, SERVER_PORT
 from agent.monitor import Monitor, acquire_singleton_lock
 
 
@@ -103,7 +103,6 @@ class DetoxApp(rumps.App):
         self._monitor_lock = None
         self._external_monitor = False
         self._flask_thread = None
-        self._paused = False
         self._rules_puller = None
         self._sync_pusher = None
 
@@ -123,8 +122,10 @@ class DetoxApp(rumps.App):
             "Sign out",
             callback=self.on_sign_out,
         )
+        # Pausing takes a reason and a wait, so it happens in the dashboard
+        # rather than as a one-click menu toggle.
         self.pause_item = rumps.MenuItem(
-            "Pause tracking",
+            "Pause blocking…",
             callback=self.on_pause,
             key="p",
         )
@@ -167,8 +168,8 @@ class DetoxApp(rumps.App):
     def _start_monitor(self):
         db.init_db()
         if self._monitor_lock is None:
-            # Held for the app's lifetime (including while paused) so a
-            # ./start.sh daemon can't record the same usage a second time.
+            # Held for the app's lifetime so a ./start.sh daemon can't
+            # record the same usage a second time.
             self._monitor_lock = acquire_singleton_lock()
         if self._monitor_lock is None:
             self._external_monitor = True
@@ -212,7 +213,6 @@ class DetoxApp(rumps.App):
             self._monitor is not None
             and self._monitor_thread is not None
             and self._monitor_thread.is_alive()
-            and not self._paused
         )
 
     def _start_cloud_pullers(self):
@@ -261,15 +261,7 @@ class DetoxApp(rumps.App):
         self.tick(None)
 
     def on_pause(self, _sender):
-        if self._paused:
-            self._start_monitor()
-            self._paused = False
-            self.pause_item.title = "Pause tracking"
-        else:
-            self._stop_monitor()
-            self._paused = True
-            self.pause_item.title = "Resume tracking"
-        self.tick(None)
+        webbrowser.open(f"http://localhost:{SERVER_PORT}/#blocker")
 
     def on_dashboard(self, _sender):
         webbrowser.open(f"http://localhost:{SERVER_PORT}")
@@ -367,10 +359,17 @@ class DetoxApp(rumps.App):
             self.status_label.title = "Detox - Monitor running in ./start.sh"
             return
 
-        if self._paused:
+        try:
+            pause = db.get_pause_state()
+        except Exception:
+            pause = {}
+        if pause.get("state") == "active":
+            until = datetime.fromtimestamp(pause["ends_at"]).strftime("%H:%M")
             self.title = GLYPH_PAUSED
-            self.status_label.title = "Detox - Paused"
+            self.status_label.title = f"Detox - Blocking paused until {until}"
+            self.pause_item.title = "Blocking paused (open to resume)"
             return
+        self.pause_item.title = "Pause blocking…"
 
         if self._monitor and self._monitor.permission_denied:
             self.title = GLYPH_DENIED
