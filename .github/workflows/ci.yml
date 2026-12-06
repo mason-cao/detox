@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  agent:
+    # The agent is macOS-only (pyobjc, rumps); its tests run on macOS too.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt pytest
+      - run: python -m pytest agent/tests -q
+
+  api:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: detox_admin
+          POSTGRES_PASSWORD: detox
+          POSTGRES_DB: detox
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U detox_admin -d detox"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+    env:
+      # Tests and migrations run as the non-superuser runtime role, so
+      # row-level security is actually enforced.
+      DETOX_TEST_DATABASE_URL: postgresql+psycopg://detox:detox@localhost:5432/detox
+      DETOX_TEST_REDIS_URL: redis://localhost:6379/0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install
+        run: |
+          python -c "import tomllib; print('\n'.join(tomllib.load(open('api/pyproject.toml', 'rb'))['project']['dependencies']))" > "$RUNNER_TEMP/api-requirements.txt"
+          pip install -r "$RUNNER_TEMP/api-requirements.txt" pytest flask pillow requests keyring
+      - name: Create the runtime role
+        env:
+          PGPASSWORD: detox
+        run: psql -h localhost -U detox_admin -d detox -v ON_ERROR_STOP=1 -f infra/postgres/init-runtime-role.sql
+      - name: Migrate (up, down one, up)
+        working-directory: api
+        env:
+          DETOX_DATABASE_URL: postgresql+psycopg://detox:detox@localhost:5432/detox
+        run: |
+          alembic upgrade head
+          alembic downgrade -1
+          alembic upgrade head
+      - run: python -m pytest api/tests -q
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Web tests
+        run: |
+          for test in web/tests/*.test.cjs; do
+            echo "== $test"
+            node "$test"
+          done
