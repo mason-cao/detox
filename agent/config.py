@@ -44,7 +44,7 @@ CARDS_DIR = os.path.join(DATA_DIR, "cards")
 WEB_DIR = _resolve_web_dir(BASE_DIR)
 DOCS_DIR = _resolve_docs_dir(BASE_DIR)
 
-APP_VERSION = os.environ.get("DETOX_APP_VERSION", "0.2.0")
+APP_VERSION = os.environ.get("DETOX_APP_VERSION", "0.3.0")
 BUNDLE_IDENTIFIER = "com.detox.agent"
 LAUNCH_AGENT_PATH = os.path.expanduser(
     "~/Library/LaunchAgents/com.detox.agent.plist"
