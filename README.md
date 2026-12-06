@@ -166,7 +166,8 @@ detox/
 │   ├── monitor.py           # the 2 s poll loop, pickups, bedtime reminders, blocking
 │   ├── frontmost.py         # which app is in front (lsappinfo, System Events fallback)
 │   ├── blocker.py           # quit a blocked app and notify
-│   ├── database.py          # SQLite schema and queries
+│   ├── database/            # SQLite store: schema.py (tables + migrations), core.py,
+│   │                        #   usage, rewards, restrictions, pauses, archive, settings
 │   ├── schedules.py         # block schedules (shared with the API)
 │   ├── rewards_rules.py     # Sunlight and streak scoring (shared with the API)
 │   ├── weekly.py            # week-over-week numbers (shared with the API)

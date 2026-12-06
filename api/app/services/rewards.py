@@ -5,7 +5,7 @@ the cloud computes Sunlight earned from ``app_usage`` + ``goals``, books
 spends/refunds into ``rewards_ledger`` + ``inventory``, and rolls everything
 up into ``rewards_balances`` so the agent's HUD reads a single row.
 
-The rollup mirrors the algorithm that lived in ``agent/database.py``:
+The rollup mirrors the algorithm in ``agent/database/rewards.py``:
 
 * 1 ☀ for every minute today's daily-total stayed under the active
   ``daily_total`` goal.
@@ -86,7 +86,7 @@ def market_catalog() -> list[dict]:
     return [dict(item) for item in MARKET_CATALOG]
 
 
-# ── Sunlight rollup (ports agent/database.py) ────────────────────────────
+# ── Sunlight rollup (ports agent/database/rewards.py) ────────────────────
 
 
 def _shift(day: str, days: int) -> str:
