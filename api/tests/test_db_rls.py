@@ -108,3 +108,19 @@ def test_rls_isolates_tenants_on_postgres():
         assert "Twitter" in names
         assert "Slack" not in names
         session.commit()
+
+
+def test_engine_disables_psycopg_prepared_statements(monkeypatch):
+    # Supabase's transaction pooler shares server connections, so psycopg's
+    # auto-prepared statements collide ("_pg3_0 already exists").
+    import sqlalchemy
+
+    from api.app.config import Settings
+    from api.app.db import create_engine_from_settings
+
+    seen = {}
+    monkeypatch.setattr(sqlalchemy, "create_engine", lambda url, **kw: seen.update(kw) or object())
+    create_engine_from_settings(
+        Settings(database_url="postgresql+psycopg://u:p@pooler.example.com:6543/postgres")
+    )
+    assert seen["connect_args"] == {"prepare_threshold": None}

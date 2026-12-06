@@ -48,12 +48,20 @@ def create_engine_from_settings(settings: Settings) -> Engine | None:
 
     from sqlalchemy import create_engine
 
+    connect_args = {}
+    if settings.database_url.startswith("postgresql+psycopg"):
+        # psycopg prepares a statement after 5 runs on a connection. Behind a
+        # transaction pooler (Supabase on 6543) server connections are shared,
+        # so the names collide: "prepared statement _pg3_0 already exists".
+        connect_args["prepare_threshold"] = None
+
     engine = create_engine(
         settings.database_url,
         pool_pre_ping=True,
         pool_size=settings.db_pool_size,
         max_overflow=settings.db_max_overflow,
         future=True,
+        connect_args=connect_args,
     )
     return engine
 
