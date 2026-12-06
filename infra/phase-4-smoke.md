@@ -6,7 +6,7 @@ Run through this once Railway and Cloudflare Pages are live. Each step is a yes/
 
 - Supabase project created. Anon key + URL noted. Magic-link provider enabled.
 - Railway project running. Postgres + Redis attached. Env vars set per `infra/railway/README.md`.
-- `alembic upgrade head` has been run against the Railway Postgres (`railway run --service api -- alembic -c api/alembic.ini upgrade head`).
+- `alembic upgrade head` has been run against the production Postgres (`railway run --service api -- sh -c 'cd api && alembic upgrade head'`).
 - Cloudflare Pages project linked to the repo, with build command `infra/cloudflare/build.sh`, output dir `web`, env vars set, `app.detox.app` mapped.
 - `API` below is the deployed API's base URL, e.g. `API=https://api-production-ab65.up.railway.app` (or your custom domain).
 

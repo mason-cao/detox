@@ -55,8 +55,8 @@ Optional:
 # Push the latest commit (Railway auto-deploys on git push when GitHub is wired).
 railway up                             # one-shot deploy from local
 
-# Run alembic against the deployed db.
-railway run --service api -- alembic -c api/alembic.ini upgrade head
+# Run alembic against the deployed db (alembic.ini expects to run from api/).
+railway run --service api -- sh -c 'cd api && alembic upgrade head'
 ```
 
 Run the migration before deploying code that needs it. Migrations 0006 and 0007 add columns the API reads on every agent request; without them those requests fail.
